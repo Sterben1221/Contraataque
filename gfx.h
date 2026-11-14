@@ -56,6 +56,17 @@ void gfx_poly(const vec3 *v, int n, vec3 normal, uint32_t color);
 /* caja con "camuflaje pixelado": cada cara se divide en sub x sub con colores de la paleta */
 void gfx_box(const xform *m, vec3 lo, vec3 hi, const uint32_t *pal, int npal, int sub, uint32_t seed);
 void gfx_box1(const xform *m, vec3 lo, vec3 hi, uint32_t color);
+/* caja con solo algunas caras (bits: 1 +x, 2 -x, 4 +y, 8 -y, 16 +z, 32 -z) */
+void gfx_box_mask(const xform *m, vec3 lo, vec3 hi, uint32_t color, int faces);
+/* caja "pintada" con una grilla de colores sacada de una imagen:
+ * cara +z = grilla (fila 0 arriba, columna 0 en +x), -z = espejo o color solido,
+ * los costados usan las columnas/filas del borde. step > 1 = menos detalle (LOD) */
+#define GRID_MIRROR 0xFFFFFFFFu
+void gfx_box_grid(const xform *m, vec3 lo, vec3 hi, const uint32_t *grid, int gw, int gh, int step, uint32_t back);
+
+/* malla de triangulos (modelo importado). verts/normales en coordenadas locales */
+void gfx_mesh(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, const vec3 *normals,
+              const uint32_t *cols, int nt);
 
 /* 2D */
 void gfx_rect(float x0, float y0, float x1, float y1, uint32_t color, int alpha);

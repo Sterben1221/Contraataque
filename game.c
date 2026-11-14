@@ -689,7 +689,7 @@ static void draw_world(const camera_t *cam, int skip)
         dist = vlen(d);
         if (dist > 60.0f) continue;
         model_soldier(e->team, e->pos, e->yaw, e->pitch, e->walk, e->alive ? 0.0f : e->death_t,
-                      e->slot ? e->pistol : W_KNIFE, e->flash_t, dist > 14.0f);
+                      e->slot ? e->pistol : W_KNIFE, e->flash_t, dist < 9.0f ? 0 : (dist < 20.0f ? 1 : 2));
     }
     for (i = 0; i < 32; i++) {
         impact_t *m = &imps[i];
@@ -885,7 +885,7 @@ static void title_frame(const pad_t *p, float dt)
 {
     camera_t cam;
     float sx, sy;
-    vec3 pg = v3(25.2f, 0, 31.0f), pn = v3(20.8f, 0, 31.0f);
+    vec3 pg = v3(24.4f, 0, 30.6f), pn = v3(21.6f, 0, 30.6f);
     title_t += dt;
     if (p->pressed & (BTN_LEFT | BTN_RIGHT | BTN_UP | BTN_DOWN)) title_sel = !title_sel;
     if (p->pressed & (BTN_CROSS | BTN_START)) {
@@ -893,7 +893,7 @@ static void title_frame(const pad_t *p, float dt)
         round_start();
         return;
     }
-    cam.pos = v3(23.0f, 1.45f, 35.4f);
+    cam.pos = v3(23.0f, 1.3f, 33.9f);
     cam.yaw = 3.14159f;
     cam.pitch = -0.08f;
     gfx_begin(RGB(150, 186, 222));

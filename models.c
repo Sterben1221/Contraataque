@@ -1,194 +1,141 @@
-/* models.c - modelos low-poly hechos con cajas (estilo PS2 / CS 1.6) */
+/* models.c - modelos 3D construidos a partir de las imagenes de referencia
+ * (datos en assets.h, generados por tools/make_assets.py) */
 #include "models.h"
+#include "assets.h"
+#include "player_model.h"
 
-/* ---------------- paletas de los equipos ---------------- */
-/* Equipo 2: GIGN (camuflaje verde, pasamontanas azul, mascara de gas) */
-static const uint32_t GIGN_CAMO[4] = { RGB(66, 88, 48), RGB(44, 62, 34), RGB(88, 108, 62), RGB(32, 44, 26) };
-static const uint32_t GIGN_VEST[3] = { RGB(54, 72, 42), RGB(44, 58, 34), RGB(62, 80, 48) };
-/* Equipo 1: GUERRILLA (camuflaje desierto, pasamontanas negro) */
-static const uint32_t G_JACKET[4] = { RGB(178, 152, 106), RGB(126, 98, 62), RGB(154, 128, 86), RGB(100, 82, 52) };
-static const uint32_t G_PANTS[3] = { RGB(118, 96, 64), RGB(138, 112, 76), RGB(92, 76, 50) };
+/* 1 = usar el modelo 3D importado (.obj) para los dos equipos; 0 = modelos de cajas */
+#define USE_CUSTOM_MODEL 1
 
-#define SKIN RGB(206, 152, 116)
-#define SKIN_D RGB(176, 124, 94)
-#define GLOVE RGB(34, 34, 36)
+typedef struct {
+    const grid_t *head, *torso, *legr, *legl, *bootr, *bootl;
+    const grid_t *uarmr, *farmr, *uarml, *farml, *handr, *handl;
+    uint32_t head_back;
+    const grid_t *sleeve_l, *sleeve_r;
+    uint32_t glove, skin;
+} team_art_t;
 
-static void limb(const xform *b, vec3 a, vec3 c, float w, float h, const uint32_t *pal, int n, int sub, uint32_t seed)
-{
-    float len;
-    xform s = xf_segment(b, a, c, &len);
-    gfx_box(&s, v3(-w * 0.5f, -h * 0.5f, 0), v3(w * 0.5f, h * 0.5f, len), pal, n, sub, seed);
-}
+static const team_art_t ART[2] = {
+    { &G_HEAD, &G_TORSO, &G_LEGR, &G_LEGL, &G_BOOTR, &G_BOOTL,
+      &G_UARMR, &G_FARMR, &G_UARML, &G_FARML, &G_HANDR, &G_HANDL,
+      G_HEAD_BACK, &G_SLEEVEL, &G_SLEEVER, G_GLOVE, G_SKIN },
+    { &N_HEAD, &N_TORSO, &N_LEGR, &N_LEGL, &N_BOOTR, &N_BOOTL,
+      &N_UARMR, &N_FARMR, &N_UARML, &N_FARML, &N_HANDR, &N_HANDL,
+      N_HEAD_BACK, &N_SLEEVEL, &N_SLEEVER, N_GLOVE, N_SKIN },
+};
 
 static xform mulx(xform a, xform b) { return xf_mul(&a, &b); }
 
+static uint32_t darker(uint32_t c, int num)
+{
+    return RGB(CR(c) * num / 8, CG(c) * num / 8, CB(c) * num / 8);
+}
+
 /* ------------------------------------------------------------------ */
-/* Armas                                                               */
+/* Armas: silueta de la imagen extruida                                */
 /* ------------------------------------------------------------------ */
-static float muzzle_z(int w)
+static const sprite3d_t *weapon_sprite(int w)
 {
     switch (w) {
-    case W_USP: return 0.29f;
-    case W_BERETTA: return 0.13f;
-    case W_DEAGLE: return 0.165f;
-    default: return 0.118f;
+    case W_KNIFE: return &SPR_KNIFE;
+    case W_GLOCK: return &SPR_GLOCK;
+    case W_USP: return &SPR_USP;
+    case W_BERETTA: return &SPR_BERETTA;
+    case W_M1911: return &SPR_M1911;
+    default: return &SPR_DEAGLE;
     }
 }
 
-static void muzzle_flash(const xform *m, float z, float f, int small)
+static void draw_sprite3d(const xform *m, const sprite3d_t *s, float thick)
+{
+    int i;
+    for (i = 0; i < s->n; i++) {
+        const srun_t *r = &s->runs[i];
+        float t = r->thick ? r->thick * 0.0005f : thick;
+        float z0 = (s->ox - r->x1) * s->scale, z1 = (s->ox - r->x0) * s->scale;
+        float y0 = (s->oy - r->row - 1) * s->scale, y1 = (s->oy - r->row) * s->scale;
+        int faces = 1 | 2;
+        if (r->flags & 1) faces |= 4;  /* arriba */
+        if (r->flags & 2) faces |= 8;  /* abajo */
+        if (r->flags & 4) faces |= 16; /* punta (+z) */
+        if (r->flags & 8) faces |= 32; /* atras */
+        gfx_box_mask(m, v3(-t * 0.5f, y0, z0), v3(t * 0.5f, y1, z1), r->c, faces);
+    }
+}
+
+static void muzzle_flash(const xform *m, vec3 at, float f, int small)
 {
     float s = (small ? 0.016f : 0.034f) * (0.6f + 0.4f * f);
-    xform r = mulx(*m, xf_translate(0, 0.016f, z + s * 0.6f));
+    xform r = mulx(*m, xf_translate(at.x, at.y, at.z + s * 0.6f));
     xform r2 = mulx(r, xf_rot_z(0.785f));
     gfx_box1(&r, v3(-s, -0.006f, -0.01f), v3(s, 0.006f, s * 1.4f), RGB(255, 210, 90));
     gfx_box1(&r, v3(-0.006f, -s, -0.01f), v3(0.006f, s, s * 1.4f), RGB(255, 170, 50));
     gfx_box1(&r2, v3(-s * 0.7f, -0.005f, 0), v3(s * 0.7f, 0.005f, s), RGB(255, 240, 160));
 }
 
-static void knife(const xform *m)
+void model_weapon(const xform *m, int w, float slide, float flash)
 {
-    static const uint32_t BLADE[3] = { RGB(170, 172, 176), RGB(150, 152, 156), RGB(186, 188, 190) };
-    int i;
-    /* mango con anillos */
-    gfx_box1(m, v3(-0.012f, -0.016f, -0.12f), v3(0.012f, 0.016f, -0.004f), RGB(30, 32, 30));
-    for (i = 0; i < 4; i++) {
-        float z = -0.108f + i * 0.026f;
-        gfx_box1(m, v3(-0.014f, -0.018f, z), v3(0.014f, 0.018f, z + 0.01f), RGB(44, 46, 44));
+    const sprite3d_t *s = weapon_sprite(w);
+    (void)slide;
+    draw_sprite3d(m, s, w == W_DEAGLE ? 0.034f : 0.03f);
+    if (flash > 0.01f && w != W_KNIFE) {
+        vec3 at = v3(0, (s->oy - s->my) * s->scale, (s->ox - s->mx) * s->scale);
+        muzzle_flash(m, at, flash, w == W_USP);
     }
-    gfx_box1(m, v3(-0.014f, -0.018f, -0.132f), v3(0.014f, 0.018f, -0.12f), RGB(70, 70, 72)); /* pomo */
-    gfx_box1(m, v3(-0.01f, -0.04f, -0.004f), v3(0.01f, 0.04f, 0.006f), RGB(60, 60, 64));      /* guarda */
-    /* hoja */
-    gfx_box(m, v3(-0.0035f, -0.02f, 0.006f), v3(0.0035f, 0.02f, 0.14f), BLADE, 3, 2, 77);
-    gfx_box1(m, v3(-0.003f, -0.016f, 0.14f), v3(0.003f, 0.012f, 0.165f), RGB(176, 178, 182));
-    gfx_box1(m, v3(-0.0025f, -0.012f, 0.165f), v3(0.0025f, 0.002f, 0.185f), RGB(190, 192, 196));
-    gfx_box1(m, v3(-0.002f, -0.01f, 0.185f), v3(0.002f, -0.004f, 0.198f), RGB(200, 200, 204));
-    /* sierra en el lomo */
-    for (i = 0; i < 6; i++) {
-        float z = 0.02f + i * 0.016f;
-        gfx_box1(m, v3(-0.003f, 0.02f, z), v3(0.003f, 0.027f, z + 0.008f), RGB(120, 122, 126));
-    }
-    /* canal / agujero */
-    gfx_box1(m, v3(-0.0038f, -0.002f, 0.04f), v3(0.0038f, 0.006f, 0.11f), RGB(96, 98, 102));
-}
-
-void model_weapon(const xform *m0, int w, float slide, float flash)
-{
-    xform m = *m0, g;
-    uint32_t cs, cf, cg;
-    float sz = 0.115f, sy = 0.030f;
-    int wood = 0;
-
-    if (w == W_KNIFE) { knife(&m); return; }
-    if (w == W_DEAGLE) { xform s = xf_scale(1.15f); m = mulx(m, s); sz = 0.15f; sy = 0.036f; }
-
-    switch (w) {
-    case W_GLOCK:   cs = RGB(80, 82, 86);    cf = RGB(36, 36, 38); cg = RGB(40, 40, 42); break;
-    case W_USP:     cs = RGB(46, 46, 48);    cf = RGB(34, 34, 36); cg = RGB(38, 38, 40); break;
-    case W_BERETTA: cs = RGB(54, 54, 56);    cf = RGB(46, 46, 48); cg = RGB(112, 66, 40); wood = 1; break;
-    case W_M1911:   cs = RGB(60, 68, 90);    cf = RGB(56, 64, 84); cg = RGB(130, 76, 42); wood = 1; break;
-    default:        cs = RGB(186, 188, 192); cf = RGB(170, 172, 176); cg = RGB(30, 30, 32); break;
-    }
-
-    /* corredera */
-    if (w == W_BERETTA) {
-        gfx_box1(&m, v3(-0.0145f, 0.0f, -0.075f + slide), v3(0.0145f, sy, 0.03f + slide), cs);
-        gfx_box1(&m, v3(-0.0145f, 0.0f, 0.03f + slide), v3(0.0145f, 0.012f, 0.115f + slide), cs);
-        gfx_box1(&m, v3(-0.008f, 0.012f, 0.02f), v3(0.008f, 0.026f, 0.13f), RGB(150, 150, 154)); /* canon */
-    } else {
-        gfx_box1(&m, v3(-0.0145f, 0.0f, -0.075f + slide), v3(0.0145f, sy, sz + slide), cs);
-    }
-    /* estrias traseras y ventana de expulsion */
-    gfx_box1(&m, v3(-0.0150f, 0.004f, -0.068f + slide), v3(0.0150f, sy - 0.004f, -0.05f + slide),
-             RGB(CR(cs) * 3 / 4, CG(cs) * 3 / 4, CB(cs) * 3 / 4));
-    gfx_box1(&m, v3(0.0146f, 0.012f, 0.0f), v3(0.0152f, sy - 0.004f, 0.04f), RGB(20, 20, 22));
-    /* miras */
-    gfx_box1(&m, v3(-0.01f, sy, -0.07f + slide), v3(0.01f, sy + 0.007f, -0.06f + slide), RGB(28, 28, 28));
-    gfx_box1(&m, v3(-0.003f, sy, sz - 0.014f + slide), v3(0.003f, sy + 0.006f, sz - 0.006f + slide), RGB(28, 28, 28));
-    /* armazon, guardamonte y gatillo */
-    gfx_box1(&m, v3(-0.013f, -0.016f, -0.05f), v3(0.013f, 0.0f, sz - 0.015f), cf);
-    gfx_box1(&m, v3(-0.006f, -0.044f, -0.004f), v3(0.006f, -0.037f, 0.052f), cf);
-    gfx_box1(&m, v3(-0.006f, -0.044f, 0.045f), v3(0.006f, -0.016f, 0.052f), cf);
-    gfx_box1(&m, v3(-0.003f, -0.034f, 0.01f), v3(0.003f, -0.014f, 0.016f), RGB(24, 24, 24));
-    /* empunadura inclinada */
-    g = mulx(m, xf_translate(0, -0.004f, -0.034f));
-    g = mulx(g, xf_rot_x(0.24f));
-    gfx_box1(&g, v3(-0.016f, -0.128f, -0.024f), v3(0.016f, 0.0f, 0.022f), wood ? cf : cg);
-    if (wood) {
-        gfx_box1(&g, v3(-0.019f, -0.112f, -0.018f), v3(0.019f, -0.012f, 0.016f), cg);
-    } else {
-        gfx_box1(&g, v3(-0.0175f, -0.105f, -0.02f), v3(0.0175f, -0.03f, 0.018f), RGB(CR(cg) + 10, CG(cg) + 10, CB(cg) + 10));
-    }
-    gfx_box1(&g, v3(-0.015f, -0.136f, -0.026f), v3(0.015f, -0.124f, 0.024f), RGB(24, 24, 26)); /* base cargador */
-
-    /* extras */
-    if (w == W_USP) { /* silenciador */
-        static const uint32_t SUP[3] = { RGB(50, 50, 54), RGB(44, 44, 48), RGB(58, 58, 62) };
-        gfx_box1(&m, v3(-0.007f, 0.008f, sz + slide), v3(0.007f, 0.022f, sz + 0.02f), RGB(90, 90, 92));
-        gfx_box(&m, v3(-0.018f, -0.003f, sz + 0.016f), v3(0.018f, 0.033f, 0.29f), SUP, 3, 3, 5);
-    }
-    if (w == W_M1911) {
-        gfx_box1(&m, v3(-0.006f, 0.016f, -0.088f), v3(0.006f, 0.04f, -0.075f), RGB(40, 40, 44)); /* martillo */
-        gfx_box1(&m, v3(-0.0155f, 0.008f, -0.02f), v3(-0.0145f, 0.02f, 0.0f), RGB(40, 40, 44));
-    }
-    if (w == W_DEAGLE) {
-        gfx_box1(&m, v3(-0.006f, sy, -0.04f), v3(0.006f, sy + 0.005f, sz - 0.02f), RGB(150, 152, 156)); /* riel */
-        gfx_box1(&m, v3(-0.015f, 0.0f, sz), v3(0.015f, sy, sz + 0.016f), RGB(160, 162, 166));            /* freno */
-        gfx_box1(&m, v3(-0.0155f, 0.008f, sz + 0.004f), v3(0.0155f, 0.024f, sz + 0.012f), RGB(20, 20, 20));
-        gfx_box1(&m, v3(-0.006f, 0.016f, -0.088f), v3(0.006f, 0.038f, -0.075f), RGB(60, 60, 64));
-    }
-    if (flash > 0.01f) muzzle_flash(&m, muzzle_z(w), flash, w == W_USP);
 }
 
 /* ------------------------------------------------------------------ */
 /* Primera persona                                                     */
 /* ------------------------------------------------------------------ */
+/* caja pintada a lo largo de un segmento (fila 0 de la grilla en el extremo b) */
+static void limb_grid(const xform *base, vec3 a, vec3 b, float w, float h, const grid_t *g, int step)
+{
+    float len;
+    xform s = xf_segment(base, a, b, &len);
+    s = mulx(s, xf_rot_x(1.5708f));
+    gfx_box_grid(&s, v3(-w * 0.5f, 0, -h * 0.5f), v3(w * 0.5f, len, h * 0.5f), g->c, g->w, g->h, step, GRID_MIRROR);
+}
+
 static void forearm(int team, vec3 elbow, vec3 wrist, int right)
 {
-    const uint32_t *pal = team == TEAM_GIGN ? GIGN_CAMO : G_JACKET;
+    const team_art_t *A = &ART[team];
     xform id = xf_identity();
-    float len;
-    xform s = xf_segment(&id, elbow, wrist, &len);
-    float w = 0.078f;
-    gfx_box(&s, v3(-w * 0.5f, -w * 0.5f, 0), v3(w * 0.5f, w * 0.5f, len - 0.03f), pal, 4, 4, right ? 11 : 23);
+    limb_grid(&id, elbow, wrist, 0.082f, 0.076f, right ? A->sleeve_r : A->sleeve_l, 1);
     /* puno del guante */
-    gfx_box1(&s, v3(-w * 0.42f, -w * 0.42f, len - 0.045f), v3(w * 0.42f, w * 0.42f, len + 0.005f), GLOVE);
-    if (team == TEAM_GIGN) {
-        /* parche redondo (azul y dorado) */
-        float sx = right ? w * 0.5f : -w * 0.5f - 0.004f;
-        gfx_box1(&s, v3(sx, -0.022f, 0.05f), v3(sx + 0.004f, 0.022f, 0.096f), RGB(200, 160, 70));
-        gfx_box1(&s, v3(right ? sx + 0.002f : sx - 0.001f, -0.015f, 0.058f),
-                 v3(right ? sx + 0.005f : sx + 0.002f, 0.015f, 0.088f), RGB(40, 80, 170));
-        /* banda oscura (como en la referencia) */
-        gfx_box1(&s, v3(-w * 0.52f, -w * 0.52f, 0.12f), v3(w * 0.52f, w * 0.52f, 0.17f), RGB(46, 50, 52));
+    {
+        float len;
+        xform s = xf_segment(&id, elbow, wrist, &len);
+        gfx_box1(&s, v3(-0.034f, -0.032f, len - 0.03f), v3(0.034f, 0.032f, len + 0.008f), A->glove);
     }
 }
 
 /* mano derecha agarrando la empunadura (coordenadas de la empunadura) */
-static void right_hand_grip(const xform *g)
+static void right_hand_grip(const xform *g, uint32_t glove, uint32_t skin)
 {
     int i;
-    gfx_box1(g, v3(-0.022f, -0.112f, -0.042f), v3(0.032f, -0.012f, -0.012f), GLOVE);  /* dorso */
-    gfx_box1(g, v3(0.016f, -0.112f, -0.03f), v3(0.032f, -0.02f, 0.03f), GLOVE);       /* palma lado */
-    for (i = 0; i < 3; i++) {                                                         /* dedos (sin guante) */
+    gfx_box1(g, v3(-0.022f, -0.112f, -0.042f), v3(0.032f, -0.012f, -0.012f), glove);
+    gfx_box1(g, v3(0.016f, -0.112f, -0.03f), v3(0.032f, -0.02f, 0.03f), glove);
+    for (i = 0; i < 3; i++) {
         float y0 = -0.052f - i * 0.022f;
-        gfx_box1(g, v3(-0.02f, y0 - 0.019f, 0.022f), v3(0.03f, y0, 0.036f), i == 1 ? SKIN_D : SKIN);
+        gfx_box1(g, v3(-0.02f, y0 - 0.019f, 0.022f), v3(0.03f, y0, 0.036f), i == 1 ? darker(skin, 7) : skin);
     }
-    gfx_box1(g, v3(-0.03f, -0.03f, -0.02f), v3(-0.016f, -0.014f, 0.045f), SKIN);      /* pulgar */
+    gfx_box1(g, v3(-0.03f, -0.03f, -0.02f), v3(-0.016f, -0.014f, 0.045f), skin);
 }
 
-static void left_hand_support(const xform *g)
+static void left_hand_support(const xform *g, uint32_t glove, uint32_t skin)
 {
     int i;
-    gfx_box1(g, v3(-0.05f, -0.108f, -0.02f), v3(-0.017f, -0.03f, 0.035f), GLOVE);
+    gfx_box1(g, v3(-0.05f, -0.108f, -0.02f), v3(-0.017f, -0.03f, 0.035f), glove);
     for (i = 0; i < 3; i++) {
         float y0 = -0.05f - i * 0.02f;
-        gfx_box1(g, v3(-0.034f, y0 - 0.018f, 0.036f), v3(0.022f, y0, 0.048f), i == 0 ? SKIN : SKIN_D);
+        gfx_box1(g, v3(-0.034f, y0 - 0.018f, 0.036f), v3(0.022f, y0, 0.048f), i == 0 ? skin : darker(skin, 7));
     }
-    gfx_box1(g, v3(-0.046f, -0.03f, 0.0f), v3(-0.03f, -0.016f, 0.06f), SKIN);
+    gfx_box1(g, v3(-0.046f, -0.03f, 0.0f), v3(-0.03f, -0.016f, 0.06f), skin);
 }
 
 void model_viewmodel(int team, int weapon, const vm_anim_t *a)
 {
+    const team_art_t *A = &ART[team];
     xform m, g;
     float drop = (1.0f - a->raise) * 0.32f;
     gfx_set_viewmodel(1);
@@ -204,10 +151,10 @@ void model_viewmodel(int team, int weapon, const vm_anim_t *a)
         m = mulx(m, xf_rot_z(s > 0 ? -0.6f * arc : 0.0f));
         model_weapon(&m, W_KNIFE, 0, 0);
         /* mano en el mango */
-        gfx_box1(&m, v3(-0.026f, -0.034f, -0.112f), v3(0.026f, 0.02f, -0.02f), GLOVE);
-        gfx_box1(&m, v3(-0.024f, -0.038f, -0.11f), v3(0.022f, -0.022f, -0.03f), SKIN);
-        gfx_box1(&m, v3(-0.03f, 0.0f, -0.08f), v3(-0.016f, 0.024f, -0.02f), SKIN);
-        wr = xf_apply(&m, v3(0.0f, -0.006f, -0.11f));
+        gfx_box1(&m, v3(-0.024f, -0.03f, -0.105f), v3(0.024f, 0.022f, -0.02f), A->glove);
+        gfx_box1(&m, v3(-0.022f, -0.036f, -0.1f), v3(0.02f, -0.022f, -0.03f), A->skin);
+        gfx_box1(&m, v3(-0.028f, 0.0f, -0.08f), v3(-0.014f, 0.026f, -0.02f), A->skin);
+        wr = xf_apply(&m, v3(0.0f, -0.004f, -0.1f));
         forearm(team, v3(0.28f, -0.36f, 0.16f), wr, 1);
         gfx_set_viewmodel(0);
         return;
@@ -217,28 +164,28 @@ void model_viewmodel(int team, int weapon, const vm_anim_t *a)
         float k = a->kick, r = a->reload;
         float rd = sinf(r * 3.14159f);
         vec3 rw, lw;
-        m = xf_translate(0.125f + a->bob_x, -0.15f + a->bob_y - drop - rd * 0.09f, 0.40f - k * 0.035f);
-        m = mulx(m, xf_rot_y(-0.05f));
+        m = xf_translate(0.15f + a->bob_x, -0.135f + a->bob_y - drop - rd * 0.09f, 0.36f - k * 0.035f);
+        m = mulx(m, xf_rot_y(-0.32f)); /* muestra el costado del arma, como en CS */
         m = mulx(m, xf_rot_x(-k * 0.32f + rd * 0.55f));
         m = mulx(m, xf_rot_z(rd * 0.5f));
-        model_weapon(&m, weapon, -k * 0.03f, a->flash);
+        model_weapon(&m, weapon, 0, a->flash);
 
-        g = mulx(m, weapon == W_DEAGLE ? xf_scale(1.15f) : xf_identity());
-        g = mulx(g, xf_translate(0, -0.004f, -0.034f));
-        g = mulx(g, xf_rot_x(0.24f));
-        right_hand_grip(&g);
+        /* la mano agarra la empunadura (origen del modelo = parte de arriba de la empunadura) */
+        g = mulx(m, xf_translate(0, 0.004f, 0.0f));
+        g = mulx(g, xf_rot_x(0.26f));
+        right_hand_grip(&g, A->glove, A->skin);
         rw = xf_apply(&g, v3(0.006f, -0.08f, -0.03f));
         forearm(team, v3(0.27f, -0.35f, 0.17f), rw, 1);
 
         if (r < 0.05f || r > 0.95f) {
-            left_hand_support(&g);
+            left_hand_support(&g, A->glove, A->skin);
             lw = xf_apply(&g, v3(-0.036f, -0.075f, -0.004f));
         } else {
             /* mano izquierda va a buscar el cargador */
             xform lh = xf_translate(0.06f, -0.26f + rd * 0.05f, 0.38f);
             lh = mulx(lh, xf_rot_z(0.5f));
-            gfx_box1(&lh, v3(-0.022f, -0.03f, -0.02f), v3(0.018f, 0.025f, 0.02f), GLOVE);
-            gfx_box1(&lh, v3(-0.008f, 0.02f, -0.012f), v3(0.008f, 0.07f, 0.01f), RGB(30, 30, 32)); /* cargador */
+            gfx_box1(&lh, v3(-0.022f, -0.03f, -0.02f), v3(0.018f, 0.025f, 0.02f), A->glove);
+            gfx_box1(&lh, v3(-0.008f, 0.02f, -0.012f), v3(0.008f, 0.07f, 0.01f), RGB(30, 30, 32));
             lw = xf_apply(&lh, v3(-0.01f, -0.025f, -0.015f));
         }
         forearm(team, v3(-0.09f, -0.37f, 0.2f), lw, 0);
@@ -247,36 +194,18 @@ void model_viewmodel(int team, int weapon, const vm_anim_t *a)
 }
 
 /* ------------------------------------------------------------------ */
-/* Tercera persona                                                     */
+/* Tercera persona (pose T de la referencia -> partes del cuerpo)      */
 /* ------------------------------------------------------------------ */
-static void head(const xform *b, int team)
-{
-    if (team == TEAM_GIGN) {
-        gfx_box1(b, v3(-0.12f, 1.52f, -0.12f), v3(0.12f, 1.8f, 0.12f), RGB(30, 36, 62));      /* pasamontanas */
-        gfx_box1(b, v3(-0.105f, 1.53f, 0.1f), v3(0.105f, 1.735f, 0.16f), RGB(42, 44, 46));    /* mascara */
-        gfx_box1(b, v3(-0.088f, 1.65f, 0.155f), v3(-0.022f, 1.71f, 0.17f), RGB(230, 128, 44)); /* lentes */
-        gfx_box1(b, v3(0.022f, 1.65f, 0.155f), v3(0.088f, 1.71f, 0.17f), RGB(230, 128, 44));
-        gfx_box1(b, v3(-0.03f, 1.55f, 0.155f), v3(0.03f, 1.61f, 0.19f), RGB(34, 34, 36));      /* respirador */
-        gfx_box1(b, v3(0.06f, 1.55f, 0.13f), v3(0.135f, 1.63f, 0.2f), RGB(52, 54, 56));        /* filtro */
-    } else {
-        gfx_box1(b, v3(-0.12f, 1.52f, -0.12f), v3(0.12f, 1.8f, 0.12f), RGB(28, 28, 30));
-        gfx_box1(b, v3(-0.095f, 1.645f, 0.118f), v3(0.095f, 1.71f, 0.125f), SKIN);
-        gfx_box1(b, v3(-0.07f, 1.665f, 0.124f), v3(-0.03f, 1.69f, 0.128f), RGB(40, 30, 24));
-        gfx_box1(b, v3(0.03f, 1.665f, 0.124f), v3(0.07f, 1.69f, 0.128f), RGB(40, 30, 24));
-    }
-}
+#define GB(g) (g)->c, (g)->w, (g)->h
 
-void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death,
-                   int weapon, float flash, int lod)
+static void soldier_boxes(int team, vec3 pos, float yaw, float pitch, float walk, float death,
+                          int weapon, float flash, int lod)
 {
+    const team_art_t *A = &ART[team];
     xform b, leg, t;
-    int sub = lod ? 1 : 2;
-    const uint32_t *top = team == TEAM_GIGN ? GIGN_CAMO : G_JACKET;
-    const uint32_t *bot = team == TEAM_GIGN ? GIGN_CAMO : G_PANTS;
-    int ntop = team == TEAM_GIGN ? 4 : 4, nbot = team == TEAM_GIGN ? 4 : 3;
-    uint32_t boot = team == TEAM_GIGN ? RGB(26, 26, 26) : RGB(74, 58, 42);
+    int st = lod == 0 ? 1 : (lod == 1 ? 2 : 4);
     float sw = sinf(walk) * 0.5f;
-    float aimy = 1.32f + pitch * 0.25f;
+    float aimy = 1.30f + pitch * 0.25f;
     vec3 rh, lh;
     int i;
 
@@ -284,39 +213,27 @@ void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float
     b = mulx(b, xf_rot_y(yaw));
     if (death > 0.0f) {
         float a = (death > 1.0f ? 1.0f : death) * 1.5708f;
-        b = mulx(b, xf_translate(0, sinf(a) * 0.14f, 0));
+        b = mulx(b, xf_translate(0, sinf(a) * 0.15f, 0));
         b = mulx(b, xf_rot_x(-a));
         sw = 0;
     }
 
-    /* piernas */
+    /* piernas + botas (i = 0 derecha del modelo = izquierda de la imagen) */
     for (i = 0; i < 2; i++) {
-        float x0 = i ? 0.035f : -0.215f, x1 = i ? 0.215f : -0.035f;
+        float x0 = i ? -0.235f : 0.005f, x1 = i ? -0.005f : 0.235f;
         float a = i ? sw : -sw;
-        leg = mulx(b, xf_translate(0, 0.88f, 0));
+        const grid_t *lg = i ? A->legl : A->legr, *bt = i ? A->bootl : A->bootr;
+        leg = mulx(b, xf_translate(0, 0.81f, 0));
         leg = mulx(leg, xf_rot_x(a));
-        leg = mulx(leg, xf_translate(0, -0.88f, 0));
-        gfx_box(&leg, v3(x0, 0.12f, -0.09f), v3(x1, 0.88f, 0.09f), bot, nbot, sub, 3 + i);
-        gfx_box1(&leg, v3(x0 - 0.01f, 0.0f, -0.1f), v3(x1 + 0.01f, 0.14f, 0.17f), boot);
-        if (team == TEAM_GIGN) gfx_box1(&leg, v3(x0 + 0.02f, 0.44f, 0.08f), v3(x1 - 0.02f, 0.58f, 0.115f), RGB(40, 42, 44));
-        else gfx_box1(&leg, v3(i ? x1 : x0 - 0.02f, 0.45f, -0.06f), v3(i ? x1 + 0.02f : x0, 0.62f, 0.06f), G_PANTS[2]);
+        leg = mulx(leg, xf_translate(0, -0.81f, 0));
+        gfx_box_grid(&leg, v3(x0, 0.27f, -0.1f), v3(x1, 0.81f, 0.1f), GB(lg), st, GRID_MIRROR);
+        gfx_box_grid(&leg, v3(x0 + 0.02f, 0.0f, -0.1f), v3(x1 - 0.02f, 0.27f, 0.15f), GB(bt), st, GRID_MIRROR);
     }
-    /* torso */
-    gfx_box(&b, v3(-0.25f, 0.86f, -0.13f), v3(0.25f, 1.5f, 0.13f), top, ntop, sub, 9);
-    if (team == TEAM_GIGN) {
-        gfx_box(&b, v3(-0.235f, 0.92f, 0.12f), v3(0.235f, 1.46f, 0.175f), GIGN_VEST, 3, sub, 31);
-        gfx_box(&b, v3(-0.235f, 0.92f, -0.175f), v3(0.235f, 1.46f, -0.12f), GIGN_VEST, 3, 1, 32);
-        for (i = 0; i < 3; i++) /* bolsillos del chaleco */
-            gfx_box1(&b, v3(-0.2f + i * 0.14f, 0.96f, 0.17f), v3(-0.09f + i * 0.14f, 1.1f, 0.2f), RGB(46, 60, 36));
-        gfx_box1(&b, v3(-0.04f, 1.32f, 0.174f), v3(0.13f, 1.37f, 0.178f), RGB(200, 200, 200)); /* "GIGN" */
-        gfx_box1(&b, v3(-0.26f, 0.84f, -0.14f), v3(0.26f, 0.9f, 0.14f), RGB(36, 36, 34));      /* cinturon */
-    } else {
-        gfx_box1(&b, v3(-0.2f, 1.04f, 0.125f), v3(-0.04f, 1.16f, 0.16f), G_JACKET[1]);
-        gfx_box1(&b, v3(0.04f, 1.04f, 0.125f), v3(0.2f, 1.16f, 0.16f), G_JACKET[1]);
-        gfx_box1(&b, v3(0.06f, 1.26f, 0.13f), v3(0.15f, 1.36f, 0.14f), RGB(60, 44, 28)); /* parche del puno */
-        gfx_box1(&b, v3(-0.006f, 0.9f, 0.13f), v3(0.006f, 1.48f, 0.136f), RGB(90, 74, 50)); /* cierre */
-    }
-    head(&b, team);
+    /* torso y cabeza */
+    gfx_box_grid(&b, v3(-0.24f, 0.81f, -0.14f), v3(0.24f, 1.45f, 0.14f), GB(A->torso), st, GRID_MIRROR);
+    gfx_box_grid(&b, v3(-0.12f, 1.45f, -0.12f), v3(0.12f, 1.8f, 0.12f), GB(A->head), st, A->head_back);
+    if (team == TEAM_GIGN && lod == 0) /* filtro de la mascara de gas */
+        gfx_box1(&b, v3(0.03f, 1.5f, 0.12f), v3(0.11f, 1.58f, 0.19f), RGB(50, 52, 54));
 
     /* brazos apuntando */
     if (weapon == W_KNIFE) {
@@ -326,23 +243,135 @@ void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float
         rh = v3(0.04f, aimy, 0.46f);
         lh = v3(-0.03f, aimy - 0.02f, 0.44f);
     }
-    limb(&b, v3(0.3f, 1.44f, 0.0f), v3(0.27f, 1.18f, 0.16f), 0.12f, 0.12f, top, ntop, 1, 41);
-    limb(&b, v3(0.27f, 1.18f, 0.16f), rh, 0.11f, 0.11f, top, ntop, 1, 42);
-    limb(&b, v3(-0.3f, 1.44f, 0.0f), v3(-0.25f, 1.18f, 0.16f), 0.12f, 0.12f, top, ntop, 1, 43);
-    limb(&b, v3(-0.25f, 1.18f, 0.16f), lh, 0.11f, 0.11f, top, ntop, 1, 44);
-    if (team == TEAM_GIGN)
-        gfx_box1(&b, v3(0.3f, 1.3f, -0.04f), v3(0.315f, 1.38f, 0.04f), RGB(40, 80, 170)); /* parche hombro */
-    gfx_box1(&b, vsub(rh, v3(0.045f, 0.045f, 0.045f)), vadd(rh, v3(0.045f, 0.045f, 0.045f)), GLOVE);
-    gfx_box1(&b, vsub(lh, v3(0.045f, 0.045f, 0.045f)), vadd(lh, v3(0.045f, 0.045f, 0.045f)), GLOVE);
+    limb_grid(&b, v3(0.31f, 1.40f, 0.0f), v3(0.27f, 1.16f, 0.17f), 0.14f, 0.14f, A->uarmr, st);
+    limb_grid(&b, v3(0.27f, 1.16f, 0.17f), rh, 0.12f, 0.12f, A->farmr, st);
+    limb_grid(&b, v3(-0.31f, 1.40f, 0.0f), v3(-0.25f, 1.16f, 0.17f), 0.14f, 0.14f, A->uarml, st);
+    limb_grid(&b, v3(-0.25f, 1.16f, 0.17f), lh, 0.12f, 0.12f, A->farml, st);
+    gfx_box_grid(&b, vsub(rh, v3(0.045f, 0.05f, 0.045f)), vadd(rh, v3(0.045f, 0.05f, 0.045f)), GB(A->handr), st, GRID_MIRROR);
+    gfx_box_grid(&b, vsub(lh, v3(0.045f, 0.05f, 0.045f)), vadd(lh, v3(0.045f, 0.05f, 0.045f)), GB(A->handl), st, GRID_MIRROR);
 
-    /* arma (a escala de mundo, x2 respecto al modelo de primera persona) */
-    t = mulx(b, xf_translate(rh.x, rh.y + 0.06f, rh.z));
+    /* arma (modelo de la imagen, tamano real) */
+    t = mulx(b, xf_translate(rh.x, rh.y + 0.05f, rh.z - 0.02f));
     t = mulx(t, xf_rot_x(-pitch * 0.6f));
-    t = mulx(t, xf_scale(1.3f));
-    if (lod) {
-        if (weapon == W_KNIFE) gfx_box1(&t, v3(-0.01f, -0.02f, 0.0f), v3(0.01f, 0.02f, 0.2f), RGB(160, 160, 164));
-        else gfx_box1(&t, v3(-0.02f, -0.02f, -0.06f), v3(0.02f, 0.04f, 0.14f), RGB(40, 40, 42));
-    } else {
+    if (lod == 0) {
+        t = mulx(t, xf_scale(1.1f));
         model_weapon(&t, weapon, 0, flash);
+    } else if (weapon == W_KNIFE) {
+        gfx_box1(&t, v3(-0.01f, -0.02f, 0.0f), v3(0.01f, 0.02f, 0.2f), RGB(160, 160, 164));
+    } else {
+        gfx_box1(&t, v3(-0.02f, -0.02f, -0.06f), v3(0.02f, 0.04f, 0.16f), RGB(40, 40, 42));
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Modelo importado (player_model.h, generado desde el .obj)           */
+/* ------------------------------------------------------------------ */
+#define RM_MAXV 1024
+#define RM_MAXT 1200
+typedef struct {
+    vec3 pos[RM_MAXV];
+    float legw[RM_MAXV];
+    signed char side[RM_MAXV];
+    vec3 nrm[RM_MAXT];
+    uint16_t idx[RM_MAXT * 3];
+    int nv, nt, ready;
+} rmesh_t;
+static rmesh_t RM[2];
+
+static void rm_init(rmesh_t *r, const pmesh_t *p)
+{
+    int i;
+    r->nv = p->nv > RM_MAXV ? RM_MAXV : p->nv;
+    r->nt = p->nt > RM_MAXT ? RM_MAXT : p->nt;
+    for (i = 0; i < r->nv; i++) {
+        r->pos[i] = v3(p->v[i].x * 0.001f, p->v[i].y * 0.001f, p->v[i].z * 0.001f);
+        r->legw[i] = p->v[i].leg / 255.0f;
+        r->side[i] = p->v[i].side;
+    }
+    for (i = 0; i < r->nt; i++) {
+        r->idx[i * 3 + 0] = p->t[i].a;
+        r->idx[i * 3 + 1] = p->t[i].b;
+        r->idx[i * 3 + 2] = p->t[i].c;
+        r->nrm[i] = vnorm(v3(p->t[i].nx, p->t[i].ny, p->t[i].nz));
+    }
+    r->ready = 1;
+}
+
+static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death,
+                           int weapon, float flash, int lod)
+{
+    static vec3 tmp[RM_MAXV];
+    const pmesh_t *pm = lod == 0 ? &PMESH0 : &PMESH1;
+    rmesh_t *r = &RM[lod == 0 ? 0 : 1];
+    xform b, t;
+    float sw = sinf(walk) * 0.45f;
+    int i;
+
+    if (!r->ready) rm_init(r, pm);
+
+    b = xf_translate(pos.x, pos.y, pos.z);
+    b = mulx(b, xf_rot_y(yaw));
+    if (death > 0.0f) {
+        float a = (death > 1.0f ? 1.0f : death) * 1.5708f;
+        b = mulx(b, xf_translate(0, sinf(a) * 0.12f, 0));
+        b = mulx(b, xf_rot_x(-a));
+        sw = 0;
+    }
+
+    /* piernas: giran desde la cadera al caminar */
+    for (i = 0; i < r->nv; i++) {
+        vec3 p = r->pos[i];
+        if (r->legw[i] > 0.0f && sw != 0.0f) {
+            float a = (r->side[i] > 0 ? -sw : sw) * r->legw[i];
+            float c = cosf(a), s = sinf(a), dy = p.y - PM_HIP_Y, dz = p.z;
+            p.y = PM_HIP_Y + dy * c - dz * s;
+            p.z = dy * s + dz * c;
+        }
+        tmp[i] = p;
+    }
+    gfx_mesh(&b, tmp, r->nv, r->idx, r->nrm, pm->col[team], r->nt);
+
+    /* equipo extra en 3D */
+    if (team == TEAM_GIGN) {
+        static const uint32_t PLATE[3] = { RGB(58, 76, 46), RGB(48, 64, 38), RGB(66, 84, 52) };
+        gfx_box(&b, v3(-0.14f, 1.0f, 0.1f), v3(0.14f, 1.38f, 0.172f), PLATE, 3, lod == 0 ? 2 : 1, 7); /* chaleco */
+        gfx_box(&b, v3(-0.14f, 1.0f, -0.128f), v3(0.14f, 1.38f, -0.07f), PLATE, 3, 1, 8);
+        if (lod == 0) {
+            for (i = 0; i < 3; i++) /* bolsillos */
+                gfx_box1(&b, v3(-0.125f + i * 0.088f, 1.03f, 0.17f), v3(-0.05f + i * 0.088f, 1.13f, 0.195f), RGB(46, 60, 36));
+            gfx_box1(&b, v3(-0.075f, 1.55f, 0.09f), v3(0.075f, 1.69f, 0.158f), RGB(44, 46, 48));   /* mascara */
+            gfx_box1(&b, v3(0.016f, 1.632f, 0.15f), v3(0.062f, 1.676f, 0.166f), RGB(232, 128, 44)); /* lentes */
+            gfx_box1(&b, v3(-0.062f, 1.632f, 0.15f), v3(-0.016f, 1.676f, 0.166f), RGB(232, 128, 44));
+            gfx_box1(&b, v3(-0.022f, 1.555f, 0.15f), v3(0.022f, 1.6f, 0.185f), RGB(34, 34, 36));    /* respirador */
+            gfx_box1(&b, v3(0.035f, 1.54f, 0.12f), v3(0.095f, 1.6f, 0.2f), RGB(54, 56, 58));        /* filtro */
+        }
+    } else if (lod == 0) {
+        /* GUERRILLA: bolsillos de la chaqueta y parche del puno */
+        gfx_box1(&b, v3(-0.13f, 1.06f, 0.13f), v3(-0.03f, 1.15f, 0.158f), RGB(120, 96, 62));
+        gfx_box1(&b, v3(0.03f, 1.06f, 0.13f), v3(0.13f, 1.15f, 0.158f), RGB(120, 96, 62));
+        gfx_box1(&b, v3(0.04f, 1.22f, 0.145f), v3(0.1f, 1.29f, 0.16f), RGB(62, 46, 30));
+    }
+
+    /* arma en las manos */
+    t = mulx(b, xf_translate(0.0f, 1.355f, 0.62f));
+    t = mulx(t, xf_rot_x(-pitch * 0.6f));
+    if (lod == 0) {
+        t = mulx(t, xf_scale(1.1f));
+        model_weapon(&t, weapon, 0, flash);
+    } else if (weapon == W_KNIFE) {
+        gfx_box1(&t, v3(-0.01f, -0.02f, 0.0f), v3(0.01f, 0.02f, 0.2f), RGB(160, 160, 164));
+    } else {
+        gfx_box1(&t, v3(-0.02f, -0.02f, -0.06f), v3(0.02f, 0.04f, 0.16f), RGB(40, 40, 42));
+    }
+}
+
+void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death,
+                   int weapon, float flash, int lod)
+{
+#if USE_CUSTOM_MODEL
+    custom_soldier(team, pos, yaw, pitch, walk, death, weapon, flash, lod);
+    (void)soldier_boxes;
+#else
+    soldier_boxes(team, pos, yaw, pitch, walk, death, weapon, flash, lod);
+#endif
 }

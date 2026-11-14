@@ -1,6 +1,7 @@
 /* map.c - mapa "de_polvo": grilla de paredes y cajas */
 #include "map.h"
 #include <string.h>
+#include <stdio.h>
 
 /* # pared, c caja, G aparicion GUERRILLA, N aparicion GIGN */
 static const char *MAP_SRC[MAP_H] = {
@@ -35,7 +36,7 @@ static int spawns[2][16], nspawn[2];
 static int freecells[MAP_W * MAP_H], nfree;
 
 typedef struct { vec3 v[4]; vec3 n; uint32_t c; vec3 mid; } face_t;
-#define MAX_FACES 900
+#define MAX_FACES 1800
 static face_t faces[MAX_FACES];
 static int nfaces;
 static int crates[64], ncrates;
@@ -137,6 +138,7 @@ void map_init(void)
             add_face(v3(x0, WALL_H, z0), v3(x0, WALL_H, z1), v3(x1, WALL_H, z1), v3(x1, WALL_H, z0), v3(0, 1, 0),
                      vary(RGB(160, 134, 96), s + 5, 6));
         }
+    if (nfaces >= MAX_FACES) printf("map: demasiadas caras\n");
 }
 
 static void cell_box(int cx, int cz, float *x0, float *z0, float *x1, float *z1)

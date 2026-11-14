@@ -449,6 +449,112 @@ void gfx_box(const xform *m, vec3 lo, vec3 hi, const uint32_t *pal, int npal, in
     }
 }
 
+static void box_corners(const xform *m, vec3 lo, vec3 hi, vec3 *cc)
+{
+    int i;
+    for (i = 0; i < 8; i++) {
+        vec3 p = v3((i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z);
+        cc[i] = to_cam(xf_apply(m, p));
+    }
+}
+
+void gfx_box_mask(const xform *m, vec3 lo, vec3 hi, uint32_t color, int faces)
+{
+    vec3 cc[8], q[4];
+    int f;
+    box_corners(m, lo, hi, cc);
+    for (f = 0; f < 6; f++) {
+        vec3 nc;
+        if (!(faces & (1 << f))) continue;
+        nc = dir_to_cam(vnorm(xf_dir(m, v3(FACE_N[f][0], FACE_N[f][1], FACE_N[f][2]))));
+        q[0] = cc[FACE_IDX[f][0]]; q[1] = cc[FACE_IDX[f][1]];
+        q[2] = cc[FACE_IDX[f][2]]; q[3] = cc[FACE_IDX[f][3]];
+        if (vdot(nc, q[0]) >= 0) continue;
+        poly_cam(q, 4, nc, color);
+    }
+}
+
+/* esquinas de cada cara vistas "de frente": arriba-izq, arriba-der, abajo-izq, abajo-der */
+static const int GFACE[6][4] = {
+    { 7, 3, 5, 1 }, /* +x */
+    { 2, 6, 0, 4 }, /* -x */
+    { 3, 2, 7, 6 }, /* +y */
+    { 5, 4, 1, 0 }, /* -y */
+    { 7, 6, 5, 4 }, /* +z (frente) */
+    { 2, 3, 0, 1 }, /* -z (espalda) */
+};
+
+static void grid_face(const vec3 *cc, int f, vec3 nc, int nu, int nv, const uint32_t *grid, int gw, int gh,
+                      int step, uint32_t back)
+{
+    vec3 tl = cc[GFACE[f][0]], tr = cc[GFACE[f][1]], bl = cc[GFACE[f][2]], br = cc[GFACE[f][3]];
+    int u, v;
+    for (v = 0; v < nv; v++)
+        for (u = 0; u < nu; u++) {
+            float u0 = (float)u / nu, u1 = (float)(u + 1) / nu, v0 = (float)v / nv, v1 = (float)(v + 1) / nv;
+            vec3 q[4];
+            int gi = 0, gj = 0;
+            uint32_t c;
+            switch (f) {
+            case 0: gi = 0; gj = v * step; break;
+            case 1: gi = gw - 1; gj = v * step; break;
+            case 2: gi = u * step; gj = 0; break;
+            case 3: gi = u * step; gj = gh - 1; break;
+            case 4: gi = u * step; gj = v * step; break;
+            default: gi = gw - 1 - u * step; gj = v * step; break;
+            }
+            if (gi < 0) gi = 0;
+            if (gi > gw - 1) gi = gw - 1;
+            if (gj > gh - 1) gj = gh - 1;
+            c = (f == 5 && back != GRID_MIRROR) ? back : grid[gj * gw + gi];
+            q[0] = vlerp(vlerp(tl, tr, u0), vlerp(bl, br, u0), v0);
+            q[1] = vlerp(vlerp(tl, tr, u1), vlerp(bl, br, u1), v0);
+            q[2] = vlerp(vlerp(tl, tr, u1), vlerp(bl, br, u1), v1);
+            q[3] = vlerp(vlerp(tl, tr, u0), vlerp(bl, br, u0), v1);
+            poly_cam(q, 4, nc, c);
+        }
+}
+
+void gfx_box_grid(const xform *m, vec3 lo, vec3 hi, const uint32_t *grid, int gw, int gh, int step, uint32_t back)
+{
+    vec3 cc[8];
+    int f, cw, ch;
+    if (step < 1) step = 1;
+    cw = (gw + step - 1) / step;
+    ch = (gh + step - 1) / step;
+    box_corners(m, lo, hi, cc);
+    for (f = 0; f < 6; f++) {
+        vec3 nc = dir_to_cam(vnorm(xf_dir(m, v3(FACE_N[f][0], FACE_N[f][1], FACE_N[f][2]))));
+        int nu = 1, nv = 1;
+        if (vdot(nc, cc[GFACE[f][0]]) >= 0) continue;
+        if (f == 0 || f == 1) nv = ch;
+        else if (f == 2 || f == 3) nu = cw;
+        else if (f == 4 || back == GRID_MIRROR) { nu = cw; nv = ch; }
+        grid_face(cc, f, nc, nu, nv, grid, gw, gh, step, back);
+    }
+}
+
+#define MESH_MAXV 1024
+void gfx_mesh(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, const vec3 *normals,
+              const uint32_t *cols, int nt)
+{
+    static vec3 vc[MESH_MAXV];
+    int i;
+    if (nv > MESH_MAXV) nv = MESH_MAXV;
+    for (i = 0; i < nv; i++) vc[i] = to_cam(xf_apply(m, verts[i]));
+    for (i = 0; i < nt; i++) {
+        const uint16_t *t = idx + i * 3;
+        vec3 q[3], nc;
+        if (t[0] >= nv || t[1] >= nv || t[2] >= nv) continue;
+        nc = dir_to_cam(xf_dir(m, normals[i]));
+        q[0] = vc[t[0]];
+        if (vdot(nc, q[0]) >= 0) continue;
+        q[1] = vc[t[1]];
+        q[2] = vc[t[2]];
+        poly_cam(q, 3, nc, cols[i]);
+    }
+}
+
 void gfx_box1(const xform *m, vec3 lo, vec3 hi, uint32_t color)
 {
     gfx_box(m, lo, hi, &color, 1, 1, 0);
