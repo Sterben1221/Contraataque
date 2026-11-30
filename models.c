@@ -267,7 +267,7 @@ static void soldier_boxes(int team, vec3 pos, float yaw, float pitch, float walk
 /* Modelo importado (player_model.h, generado desde el .obj)           */
 /* ------------------------------------------------------------------ */
 #define RM_MAXV 1024
-#define RM_MAXT 1200
+#define RM_MAXT 1600
 typedef struct {
     vec3 pos[RM_MAXV];
     float legw[RM_MAXV];
@@ -331,29 +331,35 @@ static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float wal
     }
     gfx_mesh(&b, tmp, r->nv, r->idx, r->nrm, pm->col[team], r->nt);
 
-    /* equipo extra en 3D */
-    if (team == TEAM_GIGN) {
-        static const uint32_t PLATE[3] = { RGB(58, 76, 46), RGB(48, 64, 38), RGB(66, 84, 52) };
-        gfx_box(&b, v3(-0.14f, 1.0f, 0.1f), v3(0.14f, 1.38f, 0.172f), PLATE, 3, lod == 0 ? 2 : 1, 7); /* chaleco */
-        gfx_box(&b, v3(-0.14f, 1.0f, -0.128f), v3(0.14f, 1.38f, -0.07f), PLATE, 3, 1, 8);
-        if (lod == 0) {
-            for (i = 0; i < 3; i++) /* bolsillos */
-                gfx_box1(&b, v3(-0.125f + i * 0.088f, 1.03f, 0.17f), v3(-0.05f + i * 0.088f, 1.13f, 0.195f), RGB(46, 60, 36));
-            gfx_box1(&b, v3(-0.075f, 1.55f, 0.09f), v3(0.075f, 1.69f, 0.158f), RGB(44, 46, 48));   /* mascara */
-            gfx_box1(&b, v3(0.016f, 1.632f, 0.15f), v3(0.062f, 1.676f, 0.166f), RGB(232, 128, 44)); /* lentes */
-            gfx_box1(&b, v3(-0.062f, 1.632f, 0.15f), v3(-0.016f, 1.676f, 0.166f), RGB(232, 128, 44));
-            gfx_box1(&b, v3(-0.022f, 1.555f, 0.15f), v3(0.022f, 1.6f, 0.185f), RGB(34, 34, 36));    /* respirador */
-            gfx_box1(&b, v3(0.035f, 1.54f, 0.12f), v3(0.095f, 1.6f, 0.2f), RGB(54, 56, 58));        /* filtro */
+    /* equipo extra en 3D (ubicado con las medidas del modelo) */
+    {
+        float tw = PM_TORSO_W * 0.88f, cy0 = PM_HIP_Y + 0.12f, cy1 = PM_NECK_Y - 0.06f;
+        float cf = PM_CHEST_F, cb = PM_CHEST_B, hw = PM_HEAD_W, ey = PM_EYE_Y, fz = PM_FACE_Z;
+        if (team == TEAM_GIGN) {
+            static const uint32_t PLATE[3] = { RGB(58, 76, 46), RGB(48, 64, 38), RGB(66, 84, 52) };
+            gfx_box(&b, v3(-tw, cy0, cf - 0.05f), v3(tw, cy1, cf + 0.025f), PLATE, 3, lod == 0 ? 2 : 1, 7); /* chaleco */
+            gfx_box(&b, v3(-tw, cy0, cb - 0.025f), v3(tw, cy1, cb + 0.04f), PLATE, 3, 1, 8);
+            if (lod == 0) {
+                float pw = tw * 2.0f / 3.0f;
+                for (i = 0; i < 3; i++) /* bolsillos */
+                    gfx_box1(&b, v3(-tw + i * pw + 0.008f, cy0 + 0.02f, cf + 0.02f),
+                             v3(-tw + (i + 1) * pw - 0.008f, cy0 + 0.11f, cf + 0.045f), RGB(46, 60, 36));
+                gfx_box1(&b, v3(-hw * 0.62f, ey - 0.09f, fz - 0.05f), v3(hw * 0.62f, ey + 0.045f, fz + 0.02f), RGB(44, 46, 48)); /* mascara */
+                gfx_box1(&b, v3(hw * 0.12f, ey - 0.005f, fz + 0.012f), v3(hw * 0.5f, ey + 0.035f, fz + 0.028f), RGB(232, 128, 44)); /* lentes */
+                gfx_box1(&b, v3(-hw * 0.5f, ey - 0.005f, fz + 0.012f), v3(-hw * 0.12f, ey + 0.035f, fz + 0.028f), RGB(232, 128, 44));
+                gfx_box1(&b, v3(-0.022f, ey - 0.085f, fz + 0.01f), v3(0.022f, ey - 0.04f, fz + 0.045f), RGB(34, 34, 36));   /* respirador */
+                gfx_box1(&b, v3(hw * 0.3f, ey - 0.1f, fz - 0.02f), v3(hw * 0.3f + 0.06f, ey - 0.04f, fz + 0.06f), RGB(54, 56, 58)); /* filtro */
+            }
+        } else if (lod == 0) {
+            /* GUERRILLA: bolsillos de la chaqueta y parche del puno */
+            gfx_box1(&b, v3(-tw, cy0 + 0.04f, cf - 0.025f), v3(-0.025f, cy0 + 0.13f, cf + 0.01f), RGB(120, 96, 62));
+            gfx_box1(&b, v3(0.025f, cy0 + 0.04f, cf - 0.025f), v3(tw, cy0 + 0.13f, cf + 0.01f), RGB(120, 96, 62));
+            gfx_box1(&b, v3(0.03f, cy1 - 0.12f, cf - 0.01f), v3(0.09f, cy1 - 0.05f, cf + 0.012f), RGB(62, 46, 30));
         }
-    } else if (lod == 0) {
-        /* GUERRILLA: bolsillos de la chaqueta y parche del puno */
-        gfx_box1(&b, v3(-0.13f, 1.06f, 0.13f), v3(-0.03f, 1.15f, 0.158f), RGB(120, 96, 62));
-        gfx_box1(&b, v3(0.03f, 1.06f, 0.13f), v3(0.13f, 1.15f, 0.158f), RGB(120, 96, 62));
-        gfx_box1(&b, v3(0.04f, 1.22f, 0.145f), v3(0.1f, 1.29f, 0.16f), RGB(62, 46, 30));
     }
 
     /* arma en las manos */
-    t = mulx(b, xf_translate(0.0f, 1.355f, 0.62f));
+    t = mulx(b, xf_translate(0.0f, PM_GUN_Y, PM_GUN_Z));
     t = mulx(t, xf_rot_x(-pitch * 0.6f));
     if (lod == 0) {
         t = mulx(t, xf_scale(1.1f));
