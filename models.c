@@ -270,13 +270,15 @@ static void soldier_boxes(int team, vec3 pos, float yaw, float pitch, float walk
 #define RM_MAXT 1600
 typedef struct {
     vec3 pos[RM_MAXV];
-    float legw[RM_MAXV];
+    float legw[RM_MAXV], armw[RM_MAXV], kneew[RM_MAXV];
     signed char side[RM_MAXV];
     vec3 nrm[RM_MAXT];
     uint16_t idx[RM_MAXT * 3];
     int nv, nt, ready;
 } rmesh_t;
-static rmesh_t RM[2];
+static rmesh_t RM[2][2];   /* [equipo][nivel de detalle] */
+static gfx_tex_t TEX[2];
+static const pmodel_t *PMD; /* modelo del soldado que se esta dibujando */
 
 static void rm_init(rmesh_t *r, const pmesh_t *p)
 {
@@ -286,6 +288,8 @@ static void rm_init(rmesh_t *r, const pmesh_t *p)
     for (i = 0; i < r->nv; i++) {
         r->pos[i] = v3(p->v[i].x * 0.001f, p->v[i].y * 0.001f, p->v[i].z * 0.001f);
         r->legw[i] = p->v[i].leg / 255.0f;
+        r->armw[i] = p->v[i].arm / 255.0f;
+        r->kneew[i] = p->v[i].knee / 255.0f;
         r->side[i] = p->v[i].side;
     }
     for (i = 0; i < r->nt; i++) {
@@ -297,44 +301,162 @@ static void rm_init(rmesh_t *r, const pmesh_t *p)
     r->ready = 1;
 }
 
-static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death,
+static float clamp01(float x) { return x < 0 ? 0 : (x > 1 ? 1 : x); }
+static float ease(float x) { x = clamp01(x); return x * x * (3 - 2 * x); }
+static float grav(float x) { x = clamp01(x); return x * x; }
+
+/* pose de muerte calculada a partir del tiempo (t en segundos) */
+typedef struct {
+    float arm, knee, drop, fall;  /* bajar brazos, doblar rodillas, bajar cuerpo, angulo de caida */
+    int axis;                     /* 0 = cae hacia atras/adelante (eje X), 1 = de costado (eje Z) */
+    float px, py, pz;             /* punto de apoyo de la caida */
+    float landed;                 /* 0..1 tiempo desde que toco el piso */
+} dpose_t;
+
+static void death_pose(float t, int type, dpose_t *d)
+{
+    float tl, fl, bounce;
+    d->axis = 0;
+    d->px = d->py = d->pz = 0;
+    switch (type) {
+    case DEATH_FORWARD: /* se arrodilla y cae de cara */
+        d->arm = ease(t / 0.4f) * 1.15f;
+        d->knee = ease(t / 0.32f) * 1.42f - ease((t - 0.62f) / 0.45f) * 1.25f; /* se estiran al caer */
+        tl = 0.32f + 0.55f;
+        fl = grav((t - 0.32f) / 0.55f);
+        d->fall = fl * 1.5708f;
+        d->pz = PMD->chest_f + 0.06f;
+        break;
+    case DEATH_SIDE_L:
+    case DEATH_SIDE_R: /* se le aflojan las piernas y cae de costado */
+        d->arm = ease(t / 0.45f) * 1.3f;
+        d->knee = ease(t / 0.3f) * 0.75f;
+        tl = 0.12f + 0.62f;
+        fl = grav((t - 0.12f) / 0.62f);
+        d->axis = 1;
+        d->fall = fl * 1.5708f * (type == DEATH_SIDE_L ? 1.0f : -1.0f);
+        d->px = (type == DEATH_SIDE_L ? -1.0f : 1.0f) * (PMD->torso_w + 0.04f);
+        break;
+    default: /* el impacto lo tira de espaldas */
+        d->arm = ease(t / 0.5f) * 1.45f;
+        d->knee = ease(t / 0.35f) * 0.5f;
+        tl = 0.06f + 0.6f;
+        fl = grav((t - 0.06f) / 0.6f);
+        d->fall = -fl * 1.5708f - (t < 0.12f ? sinf(t / 0.12f * 3.14159f) * 0.12f : 0.0f);
+        d->pz = PMD->chest_b;
+        break;
+    }
+    /* rebote al tocar el piso */
+    d->landed = clamp01((t - tl) / 1.5f);
+    bounce = (t > tl && t < tl + 0.3f) ? sinf((t - tl) / 0.3f * 3.14159f) * 0.09f : 0.0f;
+    if (d->fall > 0) d->fall -= bounce;
+    else if (d->fall < 0) d->fall += bounce;
+    if (d->axis == 1 && type == DEATH_SIDE_R) d->fall = -fabsf(d->fall);
+    d->drop = PMD->knee_y * (1.0f - cosf(d->knee));
+}
+
+static vec3 rot_x_about(vec3 p, float py, float pz, float a)
+{
+    float c = cosf(a), s = sinf(a), dy = p.y - py, dz = p.z - pz;
+    return v3(p.x, py + dy * c - dz * s, pz + dy * s + dz * c);
+}
+static vec3 rot_z_about(vec3 p, float px, float py, float a)
+{
+    float c = cosf(a), s = sinf(a), dx = p.x - px, dy = p.y - py;
+    return v3(px + dx * c - dy * s, py + dx * s + dy * c, p.z);
+}
+
+static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death, int dtype,
                            int weapon, float flash, int lod)
 {
-    static vec3 tmp[RM_MAXV];
-    const pmesh_t *pm = lod == 0 ? &PMESH0 : &PMESH1;
-    rmesh_t *r = &RM[lod == 0 ? 0 : 1];
-    xform b, t;
+    static vec3 tmp[RM_MAXV], nrm[RM_MAXT];
+    const pmesh_t *pm;
+    rmesh_t *r;
+    xform b0, b, t;
     float sw = sinf(walk) * 0.45f;
-    int i;
+    int i, dead = death > 0.0f;
+    dpose_t dp;
 
+    PMD = &PMODEL[team];
+    if (PMD->tex && !TEX[team].pix) {
+        TEX[team].pix = PMD->tex;
+        TEX[team].w = PMD->tw;
+        TEX[team].h = PMD->th;
+        gfx_tex_upload(&TEX[team]);
+    }
+    if (lod == 0 && PMD->lod[0].uv && !TEX[team].hw) lod = 1; /* textura no disponible */
+    pm = &PMD->lod[lod == 0 ? 0 : 1];
+    r = &RM[team][lod == 0 ? 0 : 1];
     if (!r->ready) rm_init(r, pm);
 
-    b = xf_translate(pos.x, pos.y, pos.z);
-    b = mulx(b, xf_rot_y(yaw));
-    if (death > 0.0f) {
-        float a = (death > 1.0f ? 1.0f : death) * 1.5708f;
-        b = mulx(b, xf_translate(0, sinf(a) * 0.12f, 0));
-        b = mulx(b, xf_rot_x(-a));
-        sw = 0;
-    }
+    b0 = xf_translate(pos.x, pos.y, pos.z);
+    b0 = mulx(b0, xf_rot_y(yaw));
+    b = b0;
+    if (dead) death_pose(death, dtype, &dp);
 
-    /* piernas: giran desde la cadera al caminar */
     for (i = 0; i < r->nv; i++) {
         vec3 p = r->pos[i];
-        if (r->legw[i] > 0.0f && sw != 0.0f) {
-            float a = (r->side[i] > 0 ? -sw : sw) * r->legw[i];
-            float c = cosf(a), s = sinf(a), dy = p.y - PM_HIP_Y, dz = p.z;
-            p.y = PM_HIP_Y + dy * c - dz * s;
-            p.z = dy * s + dz * c;
+        if (!dead) {
+            /* piernas: giran desde la cadera al caminar */
+            if (r->legw[i] > 0.0f && sw != 0.0f)
+                p = rot_x_about(p, PMD->hip_y, 0, (r->side[i] > 0 ? -sw : sw) * r->legw[i]);
+        } else {
+            if (r->armw[i] > 0) p = rot_x_about(p, PMD->shoulder_y, 0, dp.arm * r->armw[i]);    /* brazos caen */
+            if (r->kneew[i] > 0) p = rot_x_about(p, PMD->knee_y, 0, dp.knee * r->kneew[i]);     /* rodillas */
+            p.y -= dp.drop;
+            if (dp.axis == 0) p = rot_x_about(p, dp.py, dp.pz, dp.fall);                      /* caida */
+            else p = rot_z_about(p, dp.px, dp.py, dp.fall);
+            if (p.y < 0.005f) p.y = 0.005f; /* que no atraviese el piso */
         }
         tmp[i] = p;
     }
-    gfx_mesh(&b, tmp, r->nv, r->idx, r->nrm, pm->col[team], r->nt);
+    if (dead) {
+        /* normales nuevas: el cuerpo cambio de forma */
+        for (i = 0; i < r->nt; i++) {
+            vec3 a = tmp[r->idx[i * 3]], c1 = tmp[r->idx[i * 3 + 1]], c2 = tmp[r->idx[i * 3 + 2]];
+            nrm[i] = vnorm(vcross(vsub(c1, a), vsub(c2, a)));
+        }
+        if (pm->uv) gfx_mesh_tex(&b0, tmp, r->nv, r->idx, nrm, pm->uv, &TEX[team], r->nt);
+        else gfx_mesh(&b0, tmp, r->nv, r->idx, nrm, pm->col, r->nt);
 
-    /* equipo extra en 3D (ubicado con las medidas del modelo) */
-    {
-        float tw = PM_TORSO_W * 0.88f, cy0 = PM_HIP_Y + 0.12f, cy1 = PM_NECK_Y - 0.06f;
-        float cf = PM_CHEST_F, cb = PM_CHEST_B, hw = PM_HEAD_W, ey = PM_EYE_Y, fz = PM_FACE_Z;
+        /* charco de sangre que crece cuando cae */
+        if (dp.landed > 0) {
+            float rr = 0.15f + 0.4f * ease(dp.landed);
+            vec3 c = v3(0, 0.012f, 0), q[4];
+            if (dp.axis == 0) c.z = dp.fall > 0 ? 0.85f : -0.7f;
+            else c.x = dp.fall > 0 ? -0.7f : 0.7f;
+            q[0] = xf_apply(&b0, v3(c.x - rr, c.y, c.z - rr * 0.8f));
+            q[1] = xf_apply(&b0, v3(c.x - rr, c.y, c.z + rr * 0.8f));
+            q[2] = xf_apply(&b0, v3(c.x + rr, c.y, c.z + rr * 0.8f));
+            q[3] = xf_apply(&b0, v3(c.x + rr, c.y, c.z - rr * 0.8f));
+            gfx_poly(q, 4, v3(0, 1, 0), RGB(96, 12, 10));
+        }
+    } else {
+        if (pm->uv) gfx_mesh_tex(&b, tmp, r->nv, r->idx, r->nrm, pm->uv, &TEX[team], r->nt);
+        else gfx_mesh(&b, tmp, r->nv, r->idx, r->nrm, pm->col, r->nt);
+    }
+
+    /* equipo extra: sigue al cuerpo solo cuando esta vivo (al morir se cae con el) */
+    if (dead) {
+        /* el chaleco y la mascara giran con la caida */
+        xform f = b0;
+        if (dp.axis == 0) {
+            f = mulx(f, xf_translate(0, dp.py, dp.pz));
+            f = mulx(f, xf_rot_x(dp.fall));
+            f = mulx(f, xf_translate(0, -dp.py, -dp.pz));
+        } else {
+            f = mulx(f, xf_translate(dp.px, dp.py, 0));
+            f = mulx(f, xf_rot_z(dp.fall));
+            f = mulx(f, xf_translate(-dp.px, -dp.py, 0));
+        }
+        f = mulx(f, xf_translate(0, -dp.drop, 0));
+        b = f;
+    }
+
+    /* equipo extra en 3D (solo para modelos sin textura) */
+    if (PMD->extras) {
+        float tw = PMD->torso_w * 0.88f, cy0 = PMD->hip_y + 0.12f, cy1 = PMD->neck_y - 0.06f;
+        float cf = PMD->chest_f, cb = PMD->chest_b, hw = PMD->head_w, ey = PMD->eye_y, fz = PMD->face_z;
         if (team == TEAM_GIGN) {
             static const uint32_t PLATE[3] = { RGB(58, 76, 46), RGB(48, 64, 38), RGB(66, 84, 52) };
             gfx_box(&b, v3(-tw, cy0, cf - 0.05f), v3(tw, cy1, cf + 0.025f), PLATE, 3, lod == 0 ? 2 : 1, 7); /* chaleco */
@@ -358,9 +480,18 @@ static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float wal
         }
     }
 
-    /* arma en las manos */
-    t = mulx(b, xf_translate(0.0f, PM_GUN_Y, PM_GUN_Z));
-    t = mulx(t, xf_rot_x(-pitch * 0.6f));
+    /* arma en las manos; al morir se le cae y queda en el piso */
+    if (dead) {
+        float tf = death, land = sqrtf(2.0f * (PMD->gun_y - 0.03f) / 9.8f);
+        float y = PMD->gun_y - 4.9f * tf * tf, spin = tf < land ? tf / land : 1.0f;
+        if (y < 0.03f) y = 0.03f;
+        t = mulx(b0, xf_translate(0.12f * spin, y, PMD->gun_z + 0.25f * spin));
+        t = mulx(t, xf_rot_y(0.9f * spin));
+        t = mulx(t, xf_rot_z(1.5708f * spin)); /* queda acostada */
+    } else {
+        t = mulx(b, xf_translate(0.0f, PMD->gun_y, PMD->gun_z));
+        t = mulx(t, xf_rot_x(-pitch * 0.6f));
+    }
     if (lod == 0) {
         t = mulx(t, xf_scale(1.1f));
         model_weapon(&t, weapon, 0, flash);
@@ -371,13 +502,14 @@ static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float wal
     }
 }
 
-void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death,
+void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death, int death_type,
                    int weapon, float flash, int lod)
 {
 #if USE_CUSTOM_MODEL
-    custom_soldier(team, pos, yaw, pitch, walk, death, weapon, flash, lod);
+    custom_soldier(team, pos, yaw, pitch, walk, death, death_type, weapon, flash, lod);
     (void)soldier_boxes;
 #else
-    soldier_boxes(team, pos, yaw, pitch, walk, death, weapon, flash, lod);
+    soldier_boxes(team, pos, yaw, pitch, walk, death * 2.2f, weapon, flash, lod);
+    (void)death_type;
 #endif
 }

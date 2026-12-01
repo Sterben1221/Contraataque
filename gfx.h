@@ -69,19 +69,13 @@ void gfx_mesh(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, co
               const uint32_t *cols, int nt);
 
 /* texturas (RGBA en formato PS2: R en el byte bajo, alfa 0x80 = opaco) */
-typedef struct {
-    const uint32_t *pix;    /* 32 bits (o NULL) */
-    const uint16_t *pix16;  /* 16 bits R5G5B5A1 (o NULL) */
-    int w, h, linear;       /* linear = filtro suave */
-    void *hw;
-} gfx_tex_t;
+typedef struct { const uint32_t *pix; int w, h; void *hw; } gfx_tex_t;
 void gfx_tex_upload(gfx_tex_t *t);
 /* malla con textura: uv16 = 6 valores por triangulo, en texeles x16 */
 void gfx_mesh_tex(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, const vec3 *normals,
                   const uint16_t *uv16, gfx_tex_t *tex, int nt);
 
 /* 2D */
-void gfx_sprite_tex(gfx_tex_t *t, float x0, float y0, float x1, float y1);
 void gfx_rect(float x0, float y0, float x1, float y1, uint32_t color, int alpha);
 void gfx_text(float x, float y, int scale, uint32_t color, const char *s);
 int gfx_text_w(int scale, const char *s);
