@@ -58,6 +58,37 @@ static void be_tri(float x1, float y1, int z1, float x2, float y2, int z2,
 
 static void be_tex_upload(gfx_tex_t *t) { t->hw = (void *)t; }
 
+static void tex_rgb(const gfx_tex_t *t, int x, int y, float *c)
+{
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x >= t->w) x = t->w - 1;
+    if (y >= t->h) y = t->h - 1;
+    if (t->pix16) {
+        uint16_t p = t->pix16[y * t->w + x];
+        c[0] = (p & 31) * 255.0f / 31; c[1] = ((p >> 5) & 31) * 255.0f / 31; c[2] = ((p >> 10) & 31) * 255.0f / 31;
+    } else {
+        uint32_t p = t->pix[y * t->w + x];
+        c[0] = (float)(p & 255); c[1] = (float)((p >> 8) & 255); c[2] = (float)((p >> 16) & 255);
+    }
+}
+
+static void be_sprite_tex(float x0, float y0, float x1, float y1, gfx_tex_t *t)
+{
+    int x, y;
+    for (y = (int)y0; y < (int)y1 && y < g_scr_h; y++)
+        for (x = (int)x0; x < (int)x1 && x < g_scr_w; x++) {
+            float u = (x + 0.5f - x0) / (x1 - x0) * t->w - 0.5f, v = (y + 0.5f - y0) / (y1 - y0) * t->h - 0.5f;
+            int iu = (int)floorf(u), iv = (int)floorf(v), k;
+            float fu = u - iu, fv = v - iv, a[3], b[3], c[3], d[3], o[3];
+            if (x < 0 || y < 0) continue;
+            tex_rgb(t, iu, iv, a); tex_rgb(t, iu + 1, iv, b); tex_rgb(t, iu, iv + 1, c); tex_rgb(t, iu + 1, iv + 1, d);
+            for (k = 0; k < 3; k++)
+                o[k] = (a[k] * (1 - fu) + b[k] * fu) * (1 - fv) + (c[k] * (1 - fu) + d[k] * fu) * fv;
+            fb[y * g_scr_w + x] = RGB((int)o[0], (int)o[1], (int)o[2]);
+        }
+}
+
 static void be_tri_tex(const float *x, const float *y, const int *z, const float *u, const float *v,
                        gfx_tex_t *t, float s)
 {
@@ -194,16 +225,23 @@ static void be_tex_upload(gfx_tex_t *t)
     if (!g) return;
     g->Width = t->w;
     g->Height = t->h;
-    g->PSM = GS_PSM_CT32;
-    g->Mem = (u32 *)t->pix;   /* alineado a 128 bytes en player_model.h */
-    g->Filter = GS_FILTER_NEAREST;
-    g->Vram = gsKit_vram_alloc(gs, gsKit_texture_size(t->w, t->h, GS_PSM_CT32), GSKIT_ALLOC_USERBUFFER);
+    g->PSM = t->pix16 ? GS_PSM_CT16 : GS_PSM_CT32;
+    g->Mem = t->pix16 ? (u32 *)t->pix16 : (u32 *)t->pix;   /* alineados a 128 bytes */
+    g->Filter = t->linear ? GS_FILTER_LINEAR : GS_FILTER_NEAREST;
+    g->Vram = gsKit_vram_alloc(gs, gsKit_texture_size(t->w, t->h, g->PSM), GSKIT_ALLOC_USERBUFFER);
     if (g->Vram == GSKIT_ALLOC_ERROR) { /* sin memoria de video: se usa el modelo sin textura */
         free(g);
         return;
     }
     gsKit_texture_upload(gs, g);
     t->hw = g;
+}
+
+static void be_sprite_tex(float x0, float y0, float x1, float y1, gfx_tex_t *t)
+{
+    if (!t->hw) return;
+    gsKit_prim_sprite_texture(gs, (GSTEXTURE *)t->hw, x0, y0, 0.0f, 0.0f, x1, y1, (float)t->w, (float)t->h,
+                              2, GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0x00));
 }
 
 static void be_tri_tex(const float *x, const float *y, const int *z, const float *u, const float *v,
@@ -696,6 +734,12 @@ static void tri_cam_tex(const tvert_t *tv, vec3 ncam, gfx_tex_t *tex)
 void gfx_tex_upload(gfx_tex_t *t)
 {
     if (!t->hw) be_tex_upload(t);
+}
+
+void gfx_sprite_tex(gfx_tex_t *t, float x0, float y0, float x1, float y1)
+{
+    if (!t->hw) gfx_tex_upload(t);
+    if (t->hw) be_sprite_tex(x0, y0, x1, y1, t);
 }
 
 void gfx_mesh_tex(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, const vec3 *normals,
