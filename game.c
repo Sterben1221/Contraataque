@@ -4,6 +4,7 @@
 #include "map.h"
 #include "models.h"
 #include "defs.h"
+#include "menu_bg.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,9 @@ typedef struct {
     float fire_cd, reload_t, raise_t, swing_t, kick_t, flash_t;
     float spread, walk, speed;
     float death_t, hurt_t;
+    int death_type;
+    int dummy;        /* maniqui de practica: camina pero no dispara */
+    float respawn_t;
     int kills, deaths, survived;
     /* bot */
     int target, goal;
@@ -55,12 +59,21 @@ typedef struct {
 typedef struct { char a[12], v[12]; int ta, tv, w, hs; float t; } kill_t;
 typedef struct { vec3 p; float t; uint32_t c; } impact_t;
 
-enum { ST_TITLE, ST_PLAY, ST_MATCHEND };
+/* pantallas: ST_TITLE = elegir equipo */
+enum { ST_TITLE, ST_PLAY, ST_MATCHEND, ST_PRESS, ST_MENU, ST_NEWGAME, ST_MULTI, ST_CONFIG };
+enum { MODE_BOTS = 0, MODE_SOLO = 1 };
+
+/* configuracion */
+typedef struct { int sound, bright, sens, aim; } cfg_t;
+static cfg_t cfg = { 8, 5, 5, 0 };
+static int game_mode = MODE_BOTS, menu_sel, cfg_sel, cfg_open;
+static float menu_t;
+static gfx_tex_t menu_bg;
 enum { PH_FREEZE, PH_LIVE, PH_END };
 
 static ent_t ents[MAX_ENTS];
 static int nents;
-static int state = ST_TITLE, phase;
+static int state = ST_PRESS, phase;
 static float phase_t, round_time, live_t, title_t;
 static int score[2], round_no, title_sel, paused, pause_sel;
 static char msg[48];
@@ -134,12 +147,14 @@ static void new_match(int player_team)
 {
     int i, k[2] = { 0, 0 };
     memset(ents, 0, sizeof(ents));
-    nents = MAX_ENTS;
+    nents = game_mode == MODE_SOLO ? 5 : MAX_ENTS;
     for (i = 0; i < nents; i++) {
         ent_t *e = &ents[i];
         e->used = 1;
-        e->team = (i == 0) ? player_team : ((i < 4) ? player_team : !player_team);
+        if (game_mode == MODE_SOLO) e->team = (i == 0) ? player_team : !player_team;
+        else e->team = (i == 0) ? player_team : ((i < 4) ? player_team : !player_team);
         e->bot = (i != 0);
+        e->dummy = (game_mode == MODE_SOLO && i != 0);
         if (i == 0) strcpy(e->name, "TU");
         else strcpy(e->name, BOT_NAMES[e->team][k[e->team]++ % 4]);
         e->money = 800;
@@ -207,6 +222,18 @@ static void round_start(void)
         }
     }
     spec = 0;
+    if (game_mode == MODE_SOLO) {
+        /* practica: sin tiempo, plata infinita, maniquies repartidos por el mapa */
+        phase = PH_LIVE;
+        ents[0].money = 16000;
+        for (i = 1; i < nents; i++) {
+            int c = map_free_cell((int)(frand() * map_free_count()));
+            ents[i].pos = v3((c % MAP_W + 0.5f) * CELL, 0, (c / MAP_W + 0.5f) * CELL);
+            ents[i].armor = 0;
+        }
+        set_msg("PRACTICA LIBRE - TRIANGULO: COMPRAR", RGB(255, 255, 255), 4.0f);
+        return;
+    }
     {
         char b[48];
         sprintf(b, "RONDA %d", round_no);
@@ -271,6 +298,23 @@ static void damage(int vi, int ai, float dmg, int head, int w)
         v->hp = 0;
         v->alive = 0;
         v->death_t = 0.001f;
+        {
+            /* como cae: depende de donde vino el disparo */
+            vec3 d = vsub(v->pos, a->pos), f = dir_of(v->yaw, 0);
+            float l = sqrtf(d.x * d.x + d.z * d.z), from_behind = 0;
+            if (l > 0.01f) from_behind = (d.x * f.x + d.z * f.z) / l;
+            if (w == W_KNIFE || from_behind > 0.35f) v->death_type = DEATH_FORWARD;
+            else if (head) v->death_type = DEATH_BACK;
+            else {
+                float r = frand();
+                v->death_type = r < 0.45f ? DEATH_BACK : (r < 0.7f ? DEATH_FORWARD : (r < 0.85f ? DEATH_SIDE_L : DEATH_SIDE_R));
+            }
+        }
+        if (vi == 0) {
+            char b[48];
+            sprintf(b, "TE MATO %s%s", a->name, head ? " (A LA CABEZA)" : "");
+            set_msg(b, RGB(255, 90, 80), 3.0f);
+        }
         v->deaths++;
         a->kills++;
         a->money += (w == W_KNIFE) ? 1500 : 300;
@@ -514,7 +558,7 @@ static void bot_update(int idx, float dt)
 
     /* buscar enemigo visible */
     e->think_t -= dt;
-    if (e->think_t <= 0) {
+    if (e->think_t <= 0 && !e->dummy) {
         int best = -1;
         float bd = 1e9f;
         vec3 f = dir_of(e->yaw, 0);
@@ -621,7 +665,7 @@ static void player_buy(ent_t *e, int item)
     }
 }
 
-static int can_buy(void) { return phase == PH_FREEZE || (phase == PH_LIVE && live_t < BUY_TIME); }
+static int can_buy(void) { return game_mode == MODE_SOLO || phase == PH_FREEZE || (phase == PH_LIVE && live_t < BUY_TIME); }
 
 static void player_update(const pad_t *p, float dt)
 {
@@ -642,8 +686,34 @@ static void player_update(const pad_t *p, float dt)
     }
 
     /* mirar con el stick derecho */
-    e->yaw = wrap_pi(e->yaw + p->rx * fabsf(p->rx) * 3.0f * dt);
-    e->pitch = clampf(e->pitch - p->ry * fabsf(p->ry) * 2.1f * dt, -1.35f, 1.35f);
+    {
+        float sens = 0.4f + cfg.sens * 0.12f; /* 1..10 -> 0.52x .. 1.6x */
+        float slow = 1.0f;
+        int k, best = -1;
+        float bdiff = 0.15f, bwy = 0, bwp = 0;
+        if (cfg.aim) {
+            /* auto-apuntado: busca un enemigo cerca de la mira */
+            vec3 o = eye_of(e);
+            for (k = 0; k < nents; k++) {
+                ent_t *t = &ents[k];
+                vec3 d;
+                float hd, wy, wp, diff;
+                if (!t->alive || t->team == e->team) continue;
+                d = vsub(v3(t->pos.x, t->pos.y + 1.35f, t->pos.z), o);
+                hd = sqrtf(d.x * d.x + d.z * d.z);
+                if (hd > 40.0f || hd < 0.5f) continue;
+                wy = atan2f(d.x, d.z);
+                wp = atan2f(d.y, hd);
+                diff = fabsf(wrap_pi(wy - e->yaw)) + fabsf(wp - e->pitch);
+                if (diff < bdiff && can_see(e, t)) { bdiff = diff; best = k; bwy = wy; bwp = wp; }
+            }
+            if (best >= 0) slow = 0.55f; /* la mira se "pega" un poco */
+        }
+        e->yaw = wrap_pi(e->yaw + p->rx * fabsf(p->rx) * 3.0f * sens * slow * dt);
+        e->pitch = clampf(e->pitch - p->ry * fabsf(p->ry) * 2.1f * sens * slow * dt, -1.35f, 1.35f);
+        if (best >= 0 && (fabsf(p->rx) + fabsf(p->ry) + fabsf(p->lx) + fabsf(p->ly) > 0.05f || (p->held & (BTN_R1 | BTN_R2))))
+            turn_to(e, bwy, bwp, 1.8f * (1.0f - bdiff / 0.15f) + 0.2f, dt);
+    }
 
     if (buy_open) {
         if (p->pressed & BTN_UP) buy_sel = (buy_sel + 6) % 7;
@@ -688,7 +758,7 @@ static void draw_world(const camera_t *cam, int skip)
         d = vsub(e->pos, cam->pos);
         dist = vlen(d);
         if (dist > 60.0f) continue;
-        model_soldier(e->team, e->pos, e->yaw, e->pitch, e->walk, e->alive ? 0.0f : e->death_t,
+        model_soldier(e->team, e->pos, e->yaw, e->pitch, e->walk, e->alive ? 0.0f : e->death_t, e->death_type,
                       e->slot ? e->pistol : W_KNIFE, e->flash_t, dist < 9.0f ? 0 : (dist < 20.0f ? 1 : 2));
     }
     for (i = 0; i < 32; i++) {
@@ -814,11 +884,14 @@ static void draw_hud(const ent_t *view, int spectating)
         int t = (int)(phase == PH_FREEZE ? ROUND_TIME : round_time);
         if (t < 0) t = 0;
         sprintf(b, "%d:%02d", t / 60, t % 60);
-        gfx_text_center(10, 2, round_time < 15 ? RGB(255, 80, 60) : HUD_COL, b);
-        sprintf(b, "%d", score[0]);
-        hud_text_right(cx - 46, 13, 2, TEAM_COL[0], b);
-        sprintf(b, "%d", score[1]);
-        gfx_text(cx + 46, 13, 2, TEAM_COL[1], b);
+        if (game_mode == MODE_SOLO) sprintf(b, "PRACTICA - BAJAS %d", me->kills);
+        gfx_text_center(10, 2, (round_time < 15 && game_mode != MODE_SOLO) ? RGB(255, 80, 60) : HUD_COL, b);
+        if (game_mode != MODE_SOLO) {
+            sprintf(b, "%d", score[0]);
+            hud_text_right(cx - 46, 13, 2, TEAM_COL[0], b);
+            sprintf(b, "%d", score[1]);
+            gfx_text(cx + 46, 13, 2, TEAM_COL[1], b);
+        }
     }
 
     draw_feed();
@@ -881,6 +954,168 @@ static void draw_hud(const ent_t *view, int spectating)
 /* ------------------------------------------------------------------ */
 /* Pantallas                                                           */
 /* ------------------------------------------------------------------ */
+
+/* brillo: oscurece o aclara la imagen del juego */
+static void apply_brightness(void)
+{
+    if (cfg.bright < 5) gfx_rect(0, 0, g_scr_w, g_scr_h, 0, (5 - cfg.bright) * 14);
+    else if (cfg.bright > 5) gfx_rect(0, 0, g_scr_w, g_scr_h, RGB(255, 255, 255), (cfg.bright - 5) * 6);
+}
+
+/* panel con estilo de la pantalla de titulo (bordes naranjas) */
+static void ui_frame(float x0, float y0, float x1, float y1)
+{
+    uint32_t o = RGB(255, 110, 60);
+    gfx_rect(x0, y0, x1, y1, RGB(8, 12, 18), 0x6c);
+    gfx_rect(x0, y0, x1, y0 + 2, o, 0x80);
+    gfx_rect(x0, y1 - 2, x1, y1, o, 0x80);
+    gfx_rect(x0, y0, x0 + 2, y0 + 12, o, 0x80);
+    gfx_rect(x1 - 2, y0, x1, y0 + 12, o, 0x80);
+    gfx_rect(x0, y1 - 12, x0 + 2, y1, o, 0x80);
+    gfx_rect(x1 - 2, y1 - 12, x1, y1, o, 0x80);
+}
+
+static void menu_panel(const char *title, const char **items, int n, int sel, float y0)
+{
+    int i;
+    float w = 320, x0 = (g_scr_w - w) * 0.5f, h = 44 + n * 30;
+    ui_frame(x0, y0, x0 + w, y0 + h);
+    gfx_text_center(y0 + 10, 2, HUD_COL, title);
+    for (i = 0; i < n; i++) {
+        float y = y0 + 40 + i * 30;
+        if (i == sel) {
+            gfx_rect(x0 + 10, y - 5, x0 + w - 10, y + 19, RGB(255, 110, 60), 0x38);
+            gfx_text(x0 + 18, y, 2, RGB(255, 200, 120), ">");
+        }
+        gfx_text_center(y, 2, i == sel ? RGB(255, 255, 255) : RGB(160, 160, 160), items[i]);
+    }
+}
+
+static const char *CFG_NAMES[4] = { "SONIDO", "BRILLO", "SENSIBILIDAD", "AUTO-APUNTADO" };
+
+/* devuelve 1 cuando se sale */
+static int config_input(const pad_t *p)
+{
+    int *v[3];
+    v[0] = &cfg.sound; v[1] = &cfg.bright; v[2] = &cfg.sens;
+    if (p->pressed & BTN_UP) cfg_sel = (cfg_sel + 3) % 4;
+    if (p->pressed & BTN_DOWN) cfg_sel = (cfg_sel + 1) % 4;
+    if (p->pressed & (BTN_LEFT | BTN_RIGHT)) {
+        int d = (p->pressed & BTN_RIGHT) ? 1 : -1;
+        if (cfg_sel == 3) cfg.aim = !cfg.aim;
+        else {
+            int lo = cfg_sel == 2 ? 1 : 0;
+            *v[cfg_sel] += d;
+            if (*v[cfg_sel] < lo) *v[cfg_sel] = lo;
+            if (*v[cfg_sel] > 10) *v[cfg_sel] = 10;
+        }
+    }
+    if (p->pressed & BTN_CROSS && cfg_sel == 3) cfg.aim = !cfg.aim;
+    return (p->pressed & (BTN_CIRCLE | BTN_START | BTN_TRIANGLE)) != 0;
+}
+
+static void config_draw(void)
+{
+    int i, k;
+    float w = 420, x0 = (g_scr_w - w) * 0.5f, y0 = g_scr_h - 236;
+    int vals[3];
+    vals[0] = cfg.sound; vals[1] = cfg.bright; vals[2] = cfg.sens;
+    ui_frame(x0, y0, x0 + w, y0 + 210);
+    gfx_text_center(y0 + 10, 2, HUD_COL, "CONFIGURACION");
+    for (i = 0; i < 4; i++) {
+        float y = y0 + 44 + i * 34;
+        uint32_t c = i == cfg_sel ? RGB(255, 255, 255) : RGB(160, 160, 160);
+        if (i == cfg_sel) gfx_rect(x0 + 10, y - 6, x0 + w - 10, y + 20, RGB(255, 110, 60), 0x38);
+        gfx_text(x0 + 20, y, 2, c, CFG_NAMES[i]);
+        if (i < 3) {
+            for (k = 0; k < 10; k++) { /* barra */
+                float bx = x0 + 236 + k * 16;
+                gfx_rect(bx, y, bx + 12, y + 14, k < vals[i] ? RGB(255, 140, 60) : RGB(70, 70, 76), 0x80);
+            }
+        } else {
+            gfx_text(x0 + 236, y, 2, cfg.aim ? RGB(120, 230, 120) : RGB(230, 110, 110), cfg.aim ? "< SI >" : "< NO >");
+        }
+    }
+    gfx_text_center(y0 + 186, 1, RGB(190, 190, 190), "ARRIBA/ABAJO ELEGIR   IZQ/DER CAMBIAR   O VOLVER");
+}
+
+static void menu_frame(const pad_t *p, float dt)
+{
+    static const char *MAIN[3] = { "NUEVA PARTIDA", "MULTIJUGADOR", "CONFIGURACION" };
+    static const char *NEWG[2] = { "CONTRA BOTS", "SOLO (PRACTICA)" };
+    menu_t += dt;
+
+    /* entrada */
+    switch (state) {
+    case ST_PRESS:
+        if (p->pressed & (BTN_START | BTN_CROSS)) { state = ST_MENU; menu_sel = 0; }
+        break;
+    case ST_MENU:
+        if (p->pressed & BTN_UP) menu_sel = (menu_sel + 2) % 3;
+        if (p->pressed & BTN_DOWN) menu_sel = (menu_sel + 1) % 3;
+        if (p->pressed & BTN_CIRCLE) state = ST_PRESS;
+        if (p->pressed & (BTN_CROSS | BTN_START)) {
+            if (menu_sel == 0) { state = ST_NEWGAME; game_mode = MODE_BOTS; }
+            else if (menu_sel == 1) state = ST_MULTI;
+            else { state = ST_CONFIG; cfg_sel = 0; }
+        }
+        break;
+    case ST_NEWGAME:
+        if (p->pressed & (BTN_UP | BTN_DOWN)) game_mode = !game_mode;
+        if (p->pressed & BTN_CIRCLE) state = ST_MENU;
+        if (p->pressed & (BTN_CROSS | BTN_START)) { state = ST_TITLE; title_sel = 0; }
+        break;
+    case ST_MULTI:
+        if (p->pressed & (BTN_CIRCLE | BTN_CROSS | BTN_START)) state = ST_MENU;
+        break;
+    case ST_CONFIG:
+        if (config_input(p)) state = ST_MENU;
+        break;
+    }
+    if (state == ST_TITLE) return;
+
+    /* dibujo: imagen de fondo + menu */
+    gfx_begin(RGB(10, 14, 20));
+    gfx_sprite_tex(&menu_bg, 0, 0, (float)g_scr_w, (float)g_scr_h);
+    if (!menu_bg.hw) { /* sin memoria para la imagen: titulo con letras */
+        gfx_text_center(70, 6, RGB(255, 110, 60), "CONTRAATAQUE");
+        gfx_text_center(130, 2, RGB(220, 220, 220), "TACTICAL ACTION SHOOTER");
+    }
+    switch (state) {
+    case ST_PRESS: {
+        float bw = 280, bx = (g_scr_w - bw) * 0.5f, by = g_scr_h * 0.80f;
+        int blink = ((int)(menu_t * 2.0f)) & 1;
+        ui_frame(bx, by, bx + bw, by + 46);
+        gfx_text_center(by + 12, 3, blink ? RGB(255, 255, 255) : RGB(255, 170, 120), "PULSA START");
+        break;
+    }
+    case ST_MENU:
+        menu_panel("MENU", MAIN, 3, menu_sel, g_scr_h * 0.62f);
+        break;
+    case ST_NEWGAME:
+        menu_panel("NUEVA PARTIDA", NEWG, 2, game_mode, g_scr_h * 0.62f);
+        gfx_text_center(g_scr_h * 0.62f + 112, 1, RGB(200, 200, 200),
+                        game_mode == MODE_BOTS ? "4 VS 4 CON BOTS - GANA EL PRIMERO A 8 RONDAS"
+                                               : "VOS SOLO EN EL MAPA CON MANIQUIES PARA PRACTICAR");
+        break;
+    case ST_MULTI: {
+        float w = 460, x0 = (g_scr_w - w) * 0.5f, y0 = g_scr_h * 0.55f;
+        ui_frame(x0, y0, x0 + w, y0 + 140);
+        gfx_text_center(y0 + 12, 2, HUD_COL, "MULTIJUGADOR ONLINE");
+        gfx_text_center(y0 + 44, 2, RGB(255, 255, 255), "PROXIMAMENTE");
+        gfx_text_center(y0 + 78, 1, RGB(200, 200, 200), "PARA JUGAR ONLINE HACE FALTA EL ADAPTADOR DE RED");
+        gfx_text_center(y0 + 94, 1, RGB(200, 200, 200), "DE LA PS2 Y UN SERVIDOR PARA LAS PARTIDAS");
+        gfx_text_center(y0 + 118, 1, RGB(160, 160, 160), "O: VOLVER");
+        break;
+    }
+    case ST_CONFIG:
+        config_draw();
+        break;
+    }
+    if (state != ST_PRESS && state != ST_CONFIG)
+        gfx_text_center(g_scr_h - 18, 1, RGB(170, 170, 170), "ARRIBA/ABAJO ELEGIR    X ACEPTAR    O VOLVER");
+    gfx_end();
+}
 static void title_frame(const pad_t *p, float dt)
 {
     camera_t cam;
@@ -888,6 +1123,7 @@ static void title_frame(const pad_t *p, float dt)
     vec3 pg = v3(24.4f, 0, 30.6f), pn = v3(21.6f, 0, 30.6f);
     title_t += dt;
     if (p->pressed & (BTN_LEFT | BTN_RIGHT | BTN_UP | BTN_DOWN)) title_sel = !title_sel;
+    if (p->pressed & BTN_CIRCLE) { state = ST_NEWGAME; return; }
     if (p->pressed & (BTN_CROSS | BTN_START)) {
         new_match(title_sel ? TEAM_GIGN : TEAM_GUERRILLA);
         round_start();
@@ -899,12 +1135,13 @@ static void title_frame(const pad_t *p, float dt)
     gfx_begin(RGB(150, 186, 222));
     gfx_set_camera(&cam);
     map_draw(&cam);
-    model_soldier(TEAM_GUERRILLA, pg, sinf(title_t * 0.7f) * 0.6f, 0, 0, 0, W_GLOCK, 0, 0);
-    model_soldier(TEAM_GIGN, pn, -sinf(title_t * 0.7f) * 0.6f, 0, 0, 0, W_USP, 0, 0);
+    model_soldier(TEAM_GUERRILLA, pg, sinf(title_t * 0.7f) * 0.6f, 0, 0, 0, 0, W_GLOCK, 0, 0);
+    model_soldier(TEAM_GIGN, pn, -sinf(title_t * 0.7f) * 0.6f, 0, 0, 0, 0, W_USP, 0, 0);
 
-    gfx_rect(0, 0, g_scr_w, 100, 0, 0x50);
-    gfx_text_center(22, 5, HUD_COL, "CONTRAATAQUE");
-    gfx_text_center(68, 1, RGB(230, 230, 230), "EDICION PS2  -  HOMENAJE A LOS FPS CLASICOS");
+    apply_brightness();
+    gfx_rect(0, 0, g_scr_w, 84, 0, 0x50);
+    gfx_text_center(16, 4, HUD_COL, "ELEGI TU EQUIPO");
+    gfx_text_center(56, 1, RGB(230, 230, 230), game_mode == MODE_SOLO ? "MODO: SOLO (PRACTICA CON MANIQUIES)" : "MODO: CONTRA BOTS (4 VS 4)");
 
     if (gfx_project(v3(pg.x, 2.05f, pg.z), &sx, &sy)) {
         const char *t1 = "EQUIPO 1", *t2 = "GUERRILLA";
@@ -921,7 +1158,7 @@ static void title_frame(const pad_t *p, float dt)
         gfx_text(sx - gfx_text_w(2, t2) / 2, sy - 18, 2, TEAM_COL[1], t2);
     }
     gfx_rect(0, g_scr_h - 52, g_scr_w, g_scr_h, 0, 0x50);
-    gfx_text_center(g_scr_h - 44, 1, RGB(255, 255, 255), "IZQ/DER: ELEGIR EQUIPO     X: JUGAR");
+    gfx_text_center(g_scr_h - 44, 1, RGB(255, 255, 255), "IZQ/DER: ELEGIR EQUIPO     X: JUGAR     O: VOLVER");
     gfx_text_center(g_scr_h - 26, 1, RGB(190, 190, 190), "R1/R2 DISPARAR  L1 CUCHILLO  CUADRADO RECARGAR  X SALTAR  SELECT PUNTAJE");
     gfx_end();
 }
@@ -930,13 +1167,20 @@ static void play_update(const pad_t *p, float dt)
 {
     int i, alive[2] = { 0, 0 };
 
+    if (cfg_open) { /* configuracion abierta desde la pausa */
+        if (config_input(p)) cfg_open = 0;
+        return;
+    }
     if (p->pressed & BTN_START) { paused = !paused; pause_sel = 0; buy_open = 0; }
     show_scores = (p->held & BTN_SELECT) != 0;
     if (paused) {
-        if (p->pressed & (BTN_UP | BTN_DOWN)) pause_sel = !pause_sel;
+        if (p->pressed & BTN_UP) pause_sel = (pause_sel + 2) % 3;
+        if (p->pressed & BTN_DOWN) pause_sel = (pause_sel + 1) % 3;
+        if (p->pressed & BTN_CIRCLE) paused = 0;
         if (p->pressed & BTN_CROSS) {
             if (pause_sel == 0) paused = 0;
-            else { paused = 0; state = ST_TITLE; }
+            else if (pause_sel == 1) { cfg_open = 1; cfg_sel = 0; }
+            else { paused = 0; state = ST_MENU; menu_sel = 0; }
         }
         return;
     }
@@ -949,7 +1193,7 @@ static void play_update(const pad_t *p, float dt)
     for (i = 0; i < nents; i++) {
         ent_t *e = &ents[i];
         if (!e->alive) {
-            if (e->death_t > 0 && e->death_t < 1.0f) e->death_t += dt * 2.2f;
+            if (e->death_t > 0 && e->death_t < 4.0f) e->death_t += dt;
             continue;
         }
         tick_weapon(e, dt);
@@ -965,6 +1209,27 @@ static void play_update(const pad_t *p, float dt)
         if (phase_t <= 0) { phase = PH_LIVE; set_msg("VAMOS, VAMOS, VAMOS!", RGB(255, 255, 255), 1.5f); }
         break;
     case PH_LIVE:
+        if (game_mode == MODE_SOLO) {
+            live_t += dt;
+            for (i = 0; i < nents; i++) {
+                ent_t *e = &ents[i];
+                if (e->alive) continue;
+                e->respawn_t += dt;
+                if (e->respawn_t > 3.5f) { /* vuelve a aparecer */
+                    int c = map_free_cell((int)(frand() * map_free_count()));
+                    vec3 sp = i == 0 ? map_spawn(e->team, 0) : v3((c % MAP_W + 0.5f) * CELL, 0, (c / MAP_W + 0.5f) * CELL);
+                    e->pos = sp;
+                    e->alive = 1;
+                    e->hp = 100;
+                    e->death_t = 0;
+                    e->respawn_t = 0;
+                    e->mag = WEAPONS[e->pistol].mag;
+                    e->reserve = WEAPONS[e->pistol].reserve;
+                    e->goal = -1;
+                }
+            }
+            break;
+        }
         round_time -= dt;
         live_t += dt;
         for (i = 0; i < nents; i++) if (ents[i].alive) alive[ents[i].team]++;
@@ -1012,14 +1277,14 @@ static void play_draw(void)
     gfx_begin(RGB(150, 186, 222));
     draw_world(&cam, view->alive ? (int)(view - ents) : -1);
     if (view->alive) draw_viewmodel(view);
+    apply_brightness();
     draw_hud(view, spectating);
 
-    if (paused) {
-        float x0 = g_scr_w * 0.5f - 130, y0 = g_scr_h * 0.5f - 60;
-        gfx_rect(x0, y0, x0 + 260, y0 + 120, 0, 0x68);
-        gfx_text_center(y0 + 14, 2, HUD_COL, "PAUSA");
-        gfx_text_center(y0 + 50, 2, pause_sel == 0 ? RGB(255, 255, 255) : RGB(140, 140, 140), "CONTINUAR");
-        gfx_text_center(y0 + 78, 2, pause_sel == 1 ? RGB(255, 255, 255) : RGB(140, 140, 140), "SALIR AL MENU");
+    if (cfg_open) {
+        config_draw();
+    } else if (paused) {
+        static const char *PI[3] = { "CONTINUAR", "CONFIGURACION", "SALIR AL MENU" };
+        menu_panel("PAUSA", PI, 3, pause_sel, g_scr_h * 0.5f - 70);
     }
     gfx_end();
 }
@@ -1042,7 +1307,7 @@ static void matchend_frame(const pad_t *p)
     draw_scoreboard();
     gfx_text_center(g_scr_h - 40, 2, RGB(255, 255, 255), "START: VOLVER AL MENU");
     gfx_end();
-    if (p->pressed & (BTN_START | BTN_CROSS)) state = ST_TITLE;
+    if (p->pressed & (BTN_START | BTN_CROSS)) { state = ST_MENU; menu_sel = 0; }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1050,7 +1315,11 @@ void game_init(void)
 {
     map_init();
     gfx_set_fog(RGB(176, 192, 206), 22.0f, 58.0f);
-    state = ST_TITLE;
+    state = ST_PRESS;
+    menu_bg.pix16 = MENU_BG;
+    menu_bg.w = MENU_BG_W;
+    menu_bg.h = MENU_BG_H_PX;
+    menu_bg.linear = 1;
 }
 
 void game_frame(const pad_t *p, float dt)
@@ -1058,6 +1327,7 @@ void game_frame(const pad_t *p, float dt)
     if (dt > 0.066f) dt = 0.066f;
     switch (state) {
     case ST_TITLE: title_frame(p, dt); break;
+    case ST_PRESS: case ST_MENU: case ST_NEWGAME: case ST_MULTI: case ST_CONFIG: menu_frame(p, dt); break;
     case ST_PLAY: play_update(p, dt); if (state == ST_PLAY) play_draw(); break;
     default: matchend_frame(p); break;
     }
@@ -1070,6 +1340,14 @@ void game_debug_scene(int scene)
     pad_t z;
     memset(&z, 0, sizeof(z));
     if (scene == 0) { state = ST_TITLE; title_t = 0.6f; title_frame(&z, 0); return; }
+    if (scene >= 10) { /* menus */
+        static const int ST[5] = { ST_PRESS, ST_MENU, ST_NEWGAME, ST_MULTI, ST_CONFIG };
+        state = ST[scene - 10];
+        menu_t = 0.6f; menu_sel = 0; game_mode = MODE_SOLO; cfg_sel = 2; cfg.aim = 1;
+        menu_frame(&z, 0);
+        game_mode = MODE_BOTS; cfg.aim = 0;
+        return;
+    }
     new_match(scene == 2 || scene == 4 ? TEAM_GUERRILLA : TEAM_GIGN);
     round_start();
     phase = PH_LIVE;

@@ -56,6 +56,80 @@ static void be_tri(float x1, float y1, int z1, float x2, float y2, int z2,
         }
 }
 
+static void be_tex_upload(gfx_tex_t *t) { t->hw = (void *)t; }
+
+static void tex_rgb(const gfx_tex_t *t, int x, int y, float *c)
+{
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x >= t->w) x = t->w - 1;
+    if (y >= t->h) y = t->h - 1;
+    if (t->pix16) {
+        uint16_t p = t->pix16[y * t->w + x];
+        c[0] = (p & 31) * 255.0f / 31; c[1] = ((p >> 5) & 31) * 255.0f / 31; c[2] = ((p >> 10) & 31) * 255.0f / 31;
+    } else {
+        uint32_t p = t->pix[y * t->w + x];
+        c[0] = (float)(p & 255); c[1] = (float)((p >> 8) & 255); c[2] = (float)((p >> 16) & 255);
+    }
+}
+
+static void be_sprite_tex(float x0, float y0, float x1, float y1, gfx_tex_t *t)
+{
+    int x, y;
+    for (y = (int)y0; y < (int)y1 && y < g_scr_h; y++)
+        for (x = (int)x0; x < (int)x1 && x < g_scr_w; x++) {
+            float u = (x + 0.5f - x0) / (x1 - x0) * t->w - 0.5f, v = (y + 0.5f - y0) / (y1 - y0) * t->h - 0.5f;
+            int iu = (int)floorf(u), iv = (int)floorf(v), k;
+            float fu = u - iu, fv = v - iv, a[3], b[3], c[3], d[3], o[3];
+            if (x < 0 || y < 0) continue;
+            tex_rgb(t, iu, iv, a); tex_rgb(t, iu + 1, iv, b); tex_rgb(t, iu, iv + 1, c); tex_rgb(t, iu + 1, iv + 1, d);
+            for (k = 0; k < 3; k++)
+                o[k] = (a[k] * (1 - fu) + b[k] * fu) * (1 - fv) + (c[k] * (1 - fu) + d[k] * fu) * fv;
+            fb[y * g_scr_w + x] = RGB((int)o[0], (int)o[1], (int)o[2]);
+        }
+}
+
+static void be_tri_tex(const float *x, const float *y, const int *z, const float *u, const float *v,
+                       gfx_tex_t *t, float s)
+{
+    int minx = (int)floorf(fminf(x[0], fminf(x[1], x[2])));
+    int maxx = (int)ceilf(fmaxf(x[0], fmaxf(x[1], x[2])));
+    int miny = (int)floorf(fminf(y[0], fminf(y[1], y[2])));
+    int maxy = (int)ceilf(fmaxf(y[0], fmaxf(y[1], y[2])));
+    float area = edgef(x[0], y[0], x[1], y[1], x[2], y[2]);
+    int px, py;
+    if (fabsf(area) < 1e-6f) return;
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx > g_scr_w - 1) maxx = g_scr_w - 1;
+    if (maxy > g_scr_h - 1) maxy = g_scr_h - 1;
+    for (py = miny; py <= maxy; py++)
+        for (px = minx; px <= maxx; px++) {
+            float fx = px + 0.5f, fy = py + 0.5f;
+            float w1 = edgef(x[1], y[1], x[2], y[2], fx, fy) / area;
+            float w2 = edgef(x[2], y[2], x[0], y[0], fx, fy) / area;
+            float w3 = 1.0f - w1 - w2;
+            int zz, tu, tv, r, g, b;
+            uint32_t c;
+            if (w1 < 0 || w2 < 0 || w3 < 0) continue;
+            zz = (int)(w1 * z[0] + w2 * z[1] + w3 * z[2]);
+            if (zz < zb[py * g_scr_w + px]) continue;
+            tu = (int)(w1 * u[0] + w2 * u[1] + w3 * u[2]); /* afin, como el GS con UV */
+            tv = (int)(w1 * v[0] + w2 * v[1] + w3 * v[2]);
+            if (tu < 0) tu = 0;
+            if (tv < 0) tv = 0;
+            if (tu >= t->w) tu = t->w - 1;
+            if (tv >= t->h) tv = t->h - 1;
+            c = t->pix[tv * t->w + tu];
+            r = (int)((c & 255) * s); g = (int)(((c >> 8) & 255) * s); b = (int)(((c >> 16) & 255) * s);
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (b > 255) b = 255;
+            zb[py * g_scr_w + px] = (uint16_t)zz;
+            fb[py * g_scr_w + px] = RGB(r, g, b);
+        }
+}
+
 static void be_rect(float x0, float y0, float x1, float y1, uint32_t c, int a)
 {
     int x, y;
@@ -92,6 +166,7 @@ void gfx_save_ppm(const char *path)
 #else
 /* ----------------------------- PS2 / gsKit ------------------------ */
 #include <kernel.h>
+#include <stdlib.h>
 #include <gsKit.h>
 #include <dmaKit.h>
 
@@ -142,6 +217,44 @@ static void be_tri(float x1, float y1, int z1, float x2, float y2, int z2,
 static void be_rect(float x0, float y0, float x1, float y1, uint32_t c, int a)
 {
     gsKit_prim_sprite(gs, x0, y0, x1, y1, 65000, gscol(c, a));
+}
+
+static void be_tex_upload(gfx_tex_t *t)
+{
+    GSTEXTURE *g = (GSTEXTURE *)calloc(1, sizeof(GSTEXTURE));
+    if (!g) return;
+    g->Width = t->w;
+    g->Height = t->h;
+    g->PSM = t->pix16 ? GS_PSM_CT16 : GS_PSM_CT32;
+    g->Mem = t->pix16 ? (u32 *)t->pix16 : (u32 *)t->pix;   /* alineados a 128 bytes */
+    g->Filter = t->linear ? GS_FILTER_LINEAR : GS_FILTER_NEAREST;
+    g->Vram = gsKit_vram_alloc(gs, gsKit_texture_size(t->w, t->h, g->PSM), GSKIT_ALLOC_USERBUFFER);
+    if (g->Vram == GSKIT_ALLOC_ERROR) { /* sin memoria de video: se usa el modelo sin textura */
+        free(g);
+        return;
+    }
+    gsKit_texture_upload(gs, g);
+    t->hw = g;
+}
+
+static void be_sprite_tex(float x0, float y0, float x1, float y1, gfx_tex_t *t)
+{
+    if (!t->hw) return;
+    gsKit_prim_sprite_texture(gs, (GSTEXTURE *)t->hw, x0, y0, 0.0f, 0.0f, x1, y1, (float)t->w, (float)t->h,
+                              2, GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0x00));
+}
+
+static void be_tri_tex(const float *x, const float *y, const int *z, const float *u, const float *v,
+                       gfx_tex_t *t, float s)
+{
+    int k = (int)(s * 128.0f);
+    if (k > 255) k = 255;
+    if (!t->hw) return;
+    gsKit_prim_triangle_texture_3d(gs, (GSTEXTURE *)t->hw,
+                                   x[0], y[0], z[0], u[0], v[0],
+                                   x[1], y[1], z[1], u[1], v[1],
+                                   x[2], y[2], z[2], u[2], v[2],
+                                   GS_SETREG_RGBAQ(k, k, k, 0x80, 0x00));
 }
 
 static void be_flip(void)
@@ -552,6 +665,103 @@ void gfx_mesh(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, co
         q[1] = vc[t[1]];
         q[2] = vc[t[2]];
         poly_cam(q, 3, nc, cols[i]);
+    }
+}
+
+/* ---------------- poligonos con textura ---------------- */
+typedef struct { vec3 p; float u, v; } tvert_t;
+
+static int clip_poly_t(tvert_t *in, int n, tvert_t *out, int pl)
+{
+    int i, m = 0;
+    for (i = 0; i < n; i++) {
+        tvert_t a = in[i], b = in[(i + 1) % n];
+        float da = plane_d(pl, a.p), db = plane_d(pl, b.p);
+        if (da >= 0) out[m++] = a;
+        if ((da >= 0) != (db >= 0)) {
+            float t = da / (da - db);
+            out[m].p = vlerp(a.p, b.p, t);
+            out[m].u = a.u + (b.u - a.u) * t;
+            out[m].v = a.v + (b.v - a.v) * t;
+            m++;
+        }
+    }
+    return m;
+}
+
+static void tri_cam_tex(const tvert_t *tv, vec3 ncam, gfx_tex_t *tex)
+{
+    tvert_t a[12], b[12];
+    int i, pl, m = 3;
+    float sx[12], sy[12], uu[12], vv[12], k, s;
+    int sz[12];
+    vec3 L = vm_mode ? light_vm : light_cam;
+
+    if (vdot(ncam, tv[0].p) >= 0) return;
+    for (pl = 0; pl < 5; pl++) {
+        int out = 0;
+        for (i = 0; i < 3; i++) if (plane_d(pl, tv[i].p) < 0) out++;
+        if (out == 3) return;
+    }
+    for (i = 0; i < 3; i++) a[i] = tv[i];
+    for (pl = 0; pl < 5 && m >= 3; pl++) {
+        int q;
+        m = clip_poly_t(a, m, b, pl);
+        for (q = 0; q < m; q++) a[q] = b[q];
+    }
+    if (m < 3) return;
+    k = vdot(ncam, L);
+    if (k < 0) k = 0;
+    s = 0.62f + 0.5f * k;
+    for (i = 0; i < m; i++) {
+        float iz = 1.0f / a[i].p.z;
+        sx[i] = cx0 + a[i].p.x * iz * fx;
+        sy[i] = cy0 - a[i].p.y * iz * fy;
+        sz[i] = depth_of(a[i].p.z);
+        uu[i] = a[i].u;
+        vv[i] = a[i].v;
+    }
+    for (i = 1; i + 1 < m; i++) {
+        float X[3], Y[3], U[3], V[3];
+        int Z[3];
+        X[0] = sx[0]; Y[0] = sy[0]; Z[0] = sz[0]; U[0] = uu[0]; V[0] = vv[0];
+        X[1] = sx[i]; Y[1] = sy[i]; Z[1] = sz[i]; U[1] = uu[i]; V[1] = vv[i];
+        X[2] = sx[i + 1]; Y[2] = sy[i + 1]; Z[2] = sz[i + 1]; U[2] = uu[i + 1]; V[2] = vv[i + 1];
+        be_tri_tex(X, Y, Z, U, V, tex, s);
+    }
+}
+
+void gfx_tex_upload(gfx_tex_t *t)
+{
+    if (!t->hw) be_tex_upload(t);
+}
+
+void gfx_sprite_tex(gfx_tex_t *t, float x0, float y0, float x1, float y1)
+{
+    if (!t->hw) gfx_tex_upload(t);
+    if (t->hw) be_sprite_tex(x0, y0, x1, y1, t);
+}
+
+void gfx_mesh_tex(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, const vec3 *normals,
+                  const uint16_t *uv16, gfx_tex_t *tex, int nt)
+{
+    static vec3 vc[MESH_MAXV];
+    int i, k;
+    if (nv > MESH_MAXV) nv = MESH_MAXV;
+    for (i = 0; i < nv; i++) vc[i] = to_cam(xf_apply(m, verts[i]));
+    for (i = 0; i < nt; i++) {
+        const uint16_t *t = idx + i * 3;
+        tvert_t q[3];
+        vec3 nc;
+        if (t[0] >= nv || t[1] >= nv || t[2] >= nv) continue;
+        nc = dir_to_cam(xf_dir(m, normals[i]));
+        if (vdot(nc, vc[t[0]]) >= 0) continue;
+        for (k = 0; k < 3; k++) {
+            q[k].p = vc[t[k]];
+            q[k].u = uv16[i * 6 + k * 2] * (1.0f / 16.0f);
+            q[k].v = uv16[i * 6 + k * 2 + 1] * (1.0f / 16.0f);
+        }
+        tri_cam_tex(q, nc, tex);
     }
 }
 
