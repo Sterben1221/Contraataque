@@ -12,8 +12,10 @@ typedef struct {
     float flash;   /* 0..1 fogonazo */
 } vm_anim_t;
 
-/* soldado en tercera persona. death 0..1 = cayendo */
-void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death,
+/* tipos de muerte */
+enum { DEATH_BACK = 0, DEATH_FORWARD, DEATH_SIDE_L, DEATH_SIDE_R };
+/* soldado en tercera persona. death = segundos desde que murio (0 = vivo) */
+void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death, int death_type,
                    int weapon, float flash, int lod);
 /* brazos + arma en primera persona */
 void model_viewmodel(int team, int weapon, const vm_anim_t *a);
