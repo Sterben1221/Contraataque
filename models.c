@@ -3,6 +3,10 @@
 #include "models.h"
 #include "assets.h"
 #include "player_model.h"
+#include "skinned_model.h"
+
+/* 1 = usar los personajes con huesos y animaciones (skinned_model.h) si estan */
+#define USE_SKINNED 1
 
 /* 1 = usar el modelo 3D importado (.obj) para los dos equipos; 0 = modelos de cajas */
 #define USE_CUSTOM_MODEL 1
@@ -502,14 +506,205 @@ static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float wal
     }
 }
 
-void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death, int death_type,
+/* ------------------------------------------------------------------ */
+/* Personajes con huesos y animaciones (skinned_model.h, desde FBX)    */
+/* ------------------------------------------------------------------ */
+typedef struct { float m[12]; } m34;   /* columnas x, y, z y origen */
+#define SK_MAXB 32
+#define SK_MAXV 2048
+#define SK_MAXT 1024
+
+static vec3 m34_apply(const m34 *a, vec3 p)
+{
+    return v3(a->m[0] * p.x + a->m[3] * p.y + a->m[6] * p.z + a->m[9],
+              a->m[1] * p.x + a->m[4] * p.y + a->m[7] * p.z + a->m[10],
+              a->m[2] * p.x + a->m[5] * p.y + a->m[8] * p.z + a->m[11]);
+}
+static void m34_mul(const m34 *a, const m34 *b, m34 *r)   /* r = a * b */
+{
+    m34 t;
+    int c;
+    for (c = 0; c < 3; c++) {
+        vec3 col = v3(b->m[c * 3], b->m[c * 3 + 1], b->m[c * 3 + 2]);
+        t.m[c * 3] = a->m[0] * col.x + a->m[3] * col.y + a->m[6] * col.z;
+        t.m[c * 3 + 1] = a->m[1] * col.x + a->m[4] * col.y + a->m[7] * col.z;
+        t.m[c * 3 + 2] = a->m[2] * col.x + a->m[5] * col.y + a->m[8] * col.z;
+    }
+    {
+        vec3 o = m34_apply(a, v3(b->m[9], b->m[10], b->m[11]));
+        t.m[9] = o.x; t.m[10] = o.y; t.m[11] = o.z;
+    }
+    *r = t;
+}
+static void m34_inv(const m34 *a, m34 *r)   /* inversa de rotacion + traslacion */
+{
+    m34 t;
+    int i, j;
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++) t.m[i * 3 + j] = a->m[j * 3 + i];
+    t.m[9] = -(t.m[0] * a->m[9] + t.m[3] * a->m[10] + t.m[6] * a->m[11]);
+    t.m[10] = -(t.m[1] * a->m[9] + t.m[4] * a->m[10] + t.m[7] * a->m[11]);
+    t.m[11] = -(t.m[2] * a->m[9] + t.m[5] * a->m[10] + t.m[8] * a->m[11]);
+    *r = t;
+}
+
+/* matrices de todos los huesos en el tiempo t (interpola entre cuadros) */
+static void sk_sample(const skanim_t *A, int nb, float t, int loop, m34 *out)
+{
+    float f = t * A->fps, a;
+    int nf = A->nframes, f0, f1, b, k;
+    if (nf <= 1) f = 0;
+    else if (loop) {
+        f = fmodf(f, (float)(nf - 1));
+        if (f < 0) f += (float)(nf - 1);
+    } else {
+        if (f > nf - 1) f = (float)(nf - 1);
+        if (f < 0) f = 0;
+    }
+    f0 = (int)f;
+    f1 = f0 + 1 < nf ? f0 + 1 : f0;
+    a = f - f0;
+    for (b = 0; b < nb; b++) {
+        const int16_t *p0 = A->frames[f0 * nb + b].m, *p1 = A->frames[f1 * nb + b].m;
+        for (k = 0; k < 12; k++) {
+            float v = p0[k] + (p1[k] - p0[k]) * a;
+            out[b].m[k] = v * (k < 9 ? (1.0f / 16384.0f) : 0.001f);
+        }
+    }
+}
+
+static gfx_tex_t SKTEX[2];
+
+static void skinned_soldier(int team, vec3 pos, float yaw, const sanim_t *an, int weapon, float flash, int lod)
+{
+    static vec3 vb[SK_MAXV], nrm[SK_MAXT];
+    static m34 low[SK_MAXB], up[SK_MAXB], fin[SK_MAXB];
+    const skmodel_t *M = &SKMODEL[team];
+    int nb = M->nbones < SK_MAXB ? M->nbones : SK_MAXB;
+    int nv = M->nv < SK_MAXV ? M->nv : SK_MAXV, nt = M->nt < SK_MAXT ? M->nt : SK_MAXT;
+    int i, b;
+    xform base, t;
+
+    if (!SKTEX[team].pix) {
+        SKTEX[team].pix = M->tex;
+        SKTEX[team].w = M->tw;
+        SKTEX[team].h = M->th;
+        gfx_tex_upload(&SKTEX[team]);
+    }
+
+    /* elegir animaciones */
+    if (an->death > 0.0f) {
+        int fwd = an->death_type == DEATH_FORWARD || an->death_type == DEATH_SIDE_L;
+        sk_sample(&M->anim[fwd ? ANIM_DIE_FWD : ANIM_DIE_BACK], nb, an->death, 0, fin);
+    } else {
+        int over = 0;
+        const skanim_t *A;
+        /* piernas: caminar o respirar */
+        if (an->speed > 0.6f) sk_sample(&M->anim[ANIM_WALK], nb, an->walk / 6.2832f * M->anim[ANIM_WALK].dur, 1, low);
+        else sk_sample(&M->anim[ANIM_IDLE], nb, an->time, 1, low);
+        /* torso y brazos: apuntar/disparar o cuchillazo */
+        if (weapon == W_KNIFE) {
+            if (an->knife > 0.0f) {
+                A = &M->anim[ANIM_KNIFE];
+                sk_sample(A, nb, (1.0f - an->knife) * A->dur, 0, up);
+                over = 1;
+            }
+        } else if (an->shoot >= 0.0f) {   /* shoot < 0: sin apuntar (pantalla de titulo) */
+            A = &M->anim[ANIM_SHOOT];
+            sk_sample(A, nb, an->shoot < A->dur ? an->shoot : A->dur * 0.5f, 0, up);
+            over = 1;
+        }
+        if (over) {
+            /* el torso de la accion se cuelga de la cadera de la animacion de piernas */
+            m34 rel, inv;
+            m34_inv(&up[M->root], &inv);
+            m34_mul(&low[M->root], &inv, &rel);
+            for (b = 0; b < nb; b++) {
+                if (M->lower[b]) fin[b] = low[b];
+                else m34_mul(&rel, &up[b], &fin[b]);
+            }
+        } else {
+            for (b = 0; b < nb; b++) fin[b] = low[b];
+        }
+    }
+
+    /* deformar la malla: cada vertice sigue a sus 2 huesos */
+    for (i = 0; i < nv; i++) {
+        const skvert_t *v = &M->v[i];
+        vec3 p = v3(v->x * 0.001f, v->y * 0.001f, v->z * 0.001f);
+        float w = v->w0 * (1.0f / 255.0f);
+        vec3 a = m34_apply(&fin[v->b0 < nb ? v->b0 : 0], p);
+        if (w < 0.999f) {
+            vec3 c = m34_apply(&fin[v->b1 < nb ? v->b1 : 0], p);
+            a = vadd(vscale(a, w), vscale(c, 1.0f - w));
+        }
+        vb[i] = a;
+    }
+    for (i = 0; i < nt; i++) {
+        vec3 a = vb[M->idx[i * 3]], b1 = vb[M->idx[i * 3 + 1]], c = vb[M->idx[i * 3 + 2]];
+        nrm[i] = vnorm(vcross(vsub(b1, a), vsub(c, a)));
+    }
+
+    base = xf_translate(pos.x, pos.y, pos.z);
+    base = mulx(base, xf_rot_y(yaw));
+    if (SKTEX[team].hw) {
+        gfx_mesh_tex(&base, vb, nv, M->idx, nrm, M->uv, &SKTEX[team], nt);
+    } else {
+        /* sin memoria de video para la textura: color liso */
+        static uint32_t col[SK_MAXT];
+        for (i = 0; i < nt; i++) col[i] = team == TEAM_GIGN ? RGB(64, 84, 52) : RGB(150, 126, 88);
+        gfx_mesh(&base, vb, nv, M->idx, nrm, col, nt);
+    }
+
+    /* charco de sangre */
+    if (an->death > 0.9f) {
+        float rr = 0.15f + 0.4f * ease((an->death - 0.9f) / 1.5f);
+        vec3 c = v3(0, 0, 0), q[4];
+        for (i = 0; i < nv; i += 7) c = vadd(c, vb[i]);
+        c = vscale(c, 7.0f / nv);
+        q[0] = xf_apply(&base, v3(c.x - rr, 0.012f, c.z - rr * 0.8f));
+        q[1] = xf_apply(&base, v3(c.x - rr, 0.012f, c.z + rr * 0.8f));
+        q[2] = xf_apply(&base, v3(c.x + rr, 0.012f, c.z + rr * 0.8f));
+        q[3] = xf_apply(&base, v3(c.x + rr, 0.012f, c.z - rr * 0.8f));
+        gfx_poly(q, 4, v3(0, 1, 0), RGB(96, 12, 10));
+    }
+
+    /* arma en la mano derecha (sigue al hueso de la mano) */
+    {
+        m34 g, off;
+        xform h;
+        for (i = 0; i < 12; i++) off.m[i] = M->gun[i];
+        m34_mul(&fin[M->hand < nb ? M->hand : 0], &off, &g);
+        h.x = v3(g.m[0], g.m[1], g.m[2]);
+        h.y = v3(g.m[3], g.m[4], g.m[5]);
+        h.z = v3(g.m[6], g.m[7], g.m[8]);
+        h.o = v3(g.m[9], g.m[10], g.m[11]);
+        t = mulx(base, h);
+        if (lod == 0) {
+            t = mulx(t, xf_scale(1.1f));
+            model_weapon(&t, weapon, 0, an->death > 0 ? 0 : flash);
+        } else if (weapon == W_KNIFE) {
+            gfx_box1(&t, v3(-0.01f, -0.02f, 0.0f), v3(0.01f, 0.02f, 0.2f), RGB(160, 160, 164));
+        } else {
+            gfx_box1(&t, v3(-0.02f, -0.02f, -0.06f), v3(0.02f, 0.04f, 0.16f), RGB(40, 40, 42));
+        }
+    }
+}
+
+void model_soldier(int team, vec3 pos, float yaw, float pitch, const sanim_t *a,
                    int weapon, float flash, int lod)
 {
+#if USE_SKINNED
+    if (SKMODEL[team].nv > 0) {
+        skinned_soldier(team, pos, yaw, a, weapon, flash, lod);
+        (void)pitch;
+        return;
+    }
+#endif
 #if USE_CUSTOM_MODEL
-    custom_soldier(team, pos, yaw, pitch, walk, death, death_type, weapon, flash, lod);
+    custom_soldier(team, pos, yaw, pitch, a->walk, a->death, a->death_type, weapon, flash, lod);
     (void)soldier_boxes;
 #else
-    soldier_boxes(team, pos, yaw, pitch, walk, death * 2.2f, weapon, flash, lod);
-    (void)death_type;
+    soldier_boxes(team, pos, yaw, pitch, a->walk, a->death * 2.2f, weapon, flash, lod);
 #endif
 }

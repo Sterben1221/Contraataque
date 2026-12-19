@@ -44,6 +44,7 @@ typedef struct {
     float fire_cd, reload_t, raise_t, swing_t, kick_t, flash_t;
     float spread, walk, speed;
     float death_t, hurt_t;
+    float shot_t;     /* segundos desde el ultimo disparo (animacion) */
     int death_type;
     int dummy;        /* maniqui de practica: camina pero no dispara */
     float respawn_t;
@@ -85,6 +86,7 @@ static int imp_next;
 static int buy_open, buy_sel, spec;
 static int show_scores;
 static float hit_marker;
+static float game_clock;
 static uint32_t rng = 0x12345u;
 
 /* ------------------------------------------------------------------ */
@@ -198,6 +200,7 @@ static void round_start(void)
         e->death_t = 0;
         e->hurt_t = 0;
         e->fire_cd = e->reload_t = e->swing_t = e->kick_t = e->flash_t = 0;
+        e->shot_t = 10.0f;
         e->raise_t = 0.45f;
         e->spread = 0;
         e->target = -1;
@@ -416,6 +419,7 @@ static void try_fire(int idx, float extra_spread)
     w = &WEAPONS[e->pistol];
     if (e->mag <= 0) { start_reload(e); return; }
     e->mag--;
+    e->shot_t = 0;
     e->fire_cd = w->rate;
     e->kick_t = 1.0f;
     e->flash_t = 1.0f;
@@ -482,6 +486,7 @@ static void separate_ents(void)
 
 static void tick_weapon(ent_t *e, float dt)
 {
+    if (e->shot_t < 10.0f) e->shot_t += dt;
     if (e->fire_cd > 0) e->fire_cd -= dt;
     if (e->raise_t > 0) e->raise_t -= dt;
     if (e->swing_t > 0) { e->swing_t -= dt * 2.6f; if (e->swing_t < 0) e->swing_t = 0; }
@@ -758,8 +763,18 @@ static void draw_world(const camera_t *cam, int skip)
         d = vsub(e->pos, cam->pos);
         dist = vlen(d);
         if (dist > 60.0f) continue;
-        model_soldier(e->team, e->pos, e->yaw, e->pitch, e->walk, e->alive ? 0.0f : e->death_t, e->death_type,
-                      e->slot ? e->pistol : W_KNIFE, e->flash_t, dist < 9.0f ? 0 : (dist < 20.0f ? 1 : 2));
+        {
+            sanim_t an;
+            an.time = game_clock + i * 0.37f;
+            an.walk = e->walk;
+            an.speed = e->alive ? e->speed : 0;
+            an.shoot = e->shot_t;
+            an.knife = e->swing_t;
+            an.death = e->alive ? 0.0f : e->death_t;
+            an.death_type = e->death_type;
+            model_soldier(e->team, e->pos, e->yaw, e->pitch, &an,
+                          e->slot ? e->pistol : W_KNIFE, e->flash_t, dist < 9.0f ? 0 : (dist < 20.0f ? 1 : 2));
+        }
     }
     for (i = 0; i < 32; i++) {
         impact_t *m = &imps[i];
@@ -1135,8 +1150,15 @@ static void title_frame(const pad_t *p, float dt)
     gfx_begin(RGB(150, 186, 222));
     gfx_set_camera(&cam);
     map_draw(&cam);
-    model_soldier(TEAM_GUERRILLA, pg, sinf(title_t * 0.7f) * 0.6f, 0, 0, 0, 0, W_GLOCK, 0, 0);
-    model_soldier(TEAM_GIGN, pn, -sinf(title_t * 0.7f) * 0.6f, 0, 0, 0, 0, W_USP, 0, 0);
+    {
+        sanim_t an;
+        memset(&an, 0, sizeof(an));
+        an.time = title_t;
+        an.shoot = -1.0f;
+        model_soldier(TEAM_GUERRILLA, pg, sinf(title_t * 0.7f) * 0.6f, 0, &an, W_GLOCK, 0, 0);
+        an.time = title_t + 1.3f;
+        model_soldier(TEAM_GIGN, pn, -sinf(title_t * 0.7f) * 0.6f, 0, &an, W_USP, 0, 0);
+    }
 
     apply_brightness();
     gfx_rect(0, 0, g_scr_w, 84, 0, 0x50);
@@ -1325,6 +1347,7 @@ void game_init(void)
 void game_frame(const pad_t *p, float dt)
 {
     if (dt > 0.066f) dt = 0.066f;
+    game_clock += dt;
     switch (state) {
     case ST_TITLE: title_frame(p, dt); break;
     case ST_PRESS: case ST_MENU: case ST_NEWGAME: case ST_MULTI: case ST_CONFIG: menu_frame(p, dt); break;

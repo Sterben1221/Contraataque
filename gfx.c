@@ -647,7 +647,7 @@ void gfx_box_grid(const xform *m, vec3 lo, vec3 hi, const uint32_t *grid, int gw
     }
 }
 
-#define MESH_MAXV 1024
+#define MESH_MAXV 2048
 void gfx_mesh(const xform *m, const vec3 *verts, int nv, const uint16_t *idx, const vec3 *normals,
               const uint32_t *cols, int nt)
 {

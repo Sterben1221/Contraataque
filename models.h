@@ -14,8 +14,17 @@ typedef struct {
 
 /* tipos de muerte */
 enum { DEATH_BACK = 0, DEATH_FORWARD, DEATH_SIDE_L, DEATH_SIDE_R };
-/* soldado en tercera persona. death = segundos desde que murio (0 = vivo) */
-void model_soldier(int team, vec3 pos, float yaw, float pitch, float walk, float death, int death_type,
+/* estado de animacion de un soldado */
+typedef struct {
+    float time;    /* reloj (respirar) */
+    float walk;    /* fase de caminar (radianes) */
+    float speed;   /* velocidad (m/s) */
+    float shoot;   /* segundos desde el ultimo disparo */
+    float knife;   /* 1..0 cuchillazo en curso */
+    float death;   /* segundos desde que murio (0 = vivo) */
+    int death_type;
+} sanim_t;
+void model_soldier(int team, vec3 pos, float yaw, float pitch, const sanim_t *a,
                    int weapon, float flash, int lod);
 /* brazos + arma en primera persona */
 void model_viewmodel(int team, int weapon, const vm_anim_t *a);
