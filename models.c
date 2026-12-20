@@ -510,9 +510,9 @@ static void custom_soldier(int team, vec3 pos, float yaw, float pitch, float wal
 /* Personajes con huesos y animaciones (skinned_model.h, desde FBX)    */
 /* ------------------------------------------------------------------ */
 typedef struct { float m[12]; } m34;   /* columnas x, y, z y origen */
-#define SK_MAXB 32
+#define SK_MAXB 64
 #define SK_MAXV 2048
-#define SK_MAXT 1024
+#define SK_MAXT 2048
 
 static vec3 m34_apply(const m34 *a, vec3 p)
 {
